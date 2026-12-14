@@ -18,7 +18,8 @@ helper(['general','plugin','date_time','safe_serialization','url','language','fo
 require_once APPPATH . 'ThirdParty/PHP-Hooks/php-hooks.php';
 config('Rise')->app_settings_array = ['language'=>'english','sms_notifications_enabled'=>'0'];
 putenv('PODC_RECAPTCHA_ENABLED=false');
-$mysqli = new mysqli('127.0.0.1','root','','',3306);
+$port = (int)(getenv('GATE_PASS_TEST_DB_PORT') ?: 3306);
+$mysqli = new mysqli('127.0.0.1','root','','',$port);
 $name = 'codex_gp_shared_' . bin2hex(random_bytes(6));
 $mysqli->query("CREATE DATABASE `$name` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
 register_shutdown_function(static function () use ($mysqli,$name): void {
@@ -29,7 +30,7 @@ foreach (['users','gate_pass_users','vendor_users','vendor_contacts','activity_l
     $mysqli->query("CREATE TABLE `pod_$table` LIKE bedotscpanel_poderp.`pod_$table`");
 }
 config('Database')->default = array_merge(config('Database')->default,
-    ['hostname'=>'127.0.0.1','username'=>'root','password'=>'','database'=>$name,'DBPrefix'=>'pod_','DBDebug'=>true]);
+    ['hostname'=>'127.0.0.1','username'=>'root','password'=>'','database'=>$name,'port'=>$port,'DBPrefix'=>'pod_','DBDebug'=>true]);
 $db = db_connect('default');
 $checks = 0;
 $check = static function (bool $ok,string $label) use (&$checks): void {
@@ -42,13 +43,21 @@ $addUser = static function (string $email,array $extra=[]) use ($db,$password): 
         'user_type'=>'staff','role_id'=>0,'is_admin'=>0,'status'=>'active','disable_login'=>0,'deleted'=>0,'language'=>''],$extra));
     return (int)$db->insertID();
 };
-$save = static function (string $email,array $extra=[]) use ($db,$password): array {
+$testIp = '2001:db8::' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2));
+$save = static function (string $email,array $extra=[]) use ($db,$password,$testIp): array {
     $post = array_merge(['first_name'=>'Replacement','last_name'=>'Ignored','email'=>$email,
         'phone_country_code'=>'+968','phone_local'=>'00000001','emergency_country_code'=>'+968',
         'emergency_local'=>'00000002','otp_channel'=>'phone','password'=>$password,'password_confirm'=>''],$extra);
+    if (!array_key_exists('captcha_answer', $extra)) {
+        $challenge = (new App\Libraries\Gate_pass_captcha())->issue();
+        $post['captcha_id'] = $challenge['id'];
+        // The test plays the applicant. Only the server-side fixture can inspect the expected digits.
+        $post['captcha_answer'] = session()->get('gate_pass_registration_challenges')[$challenge['id']]['answer'];
+    }
     $app = config('App');
     $request = new CodeIgniter\HTTP\IncomingRequest($app,new CodeIgniter\HTTP\SiteURI($app),null,new CodeIgniter\HTTP\UserAgent());
     $request->setMethod('POST'); $request->setHeader('X-Requested-With','XMLHttpRequest');
+    $request->setGlobal('server', ['REMOTE_ADDR' => $testIp]);
     $request->setGlobal('post',$post); $request->setGlobal('request',$post); $request->setLocale('english');
     Config\Services::injectMock('request',$request); Config\Services::resetSingle('validation');
     $controller = (new ReflectionClass(App\Controllers\Guest_gate_pass::class))->newInstanceWithoutConstructor();
@@ -66,6 +75,36 @@ $snapshot = static function () use ($db): array {
     }
     return $result;
 };
+$captcha = new App\Libraries\Gate_pass_captcha();
+$challenge = $captcha->issue();
+$digits = session()->get('gate_pass_registration_challenges')[$challenge['id']]['answer'];
+$audio = $captcha->audio($challenge['id']);
+$check(str_starts_with($audio, 'RIFF') && substr($audio, 8, 4) === 'WAVE', 'Spoken challenge is a WAV recording');
+$check(unpack('V', substr($audio, 40, 4))[1] === strlen($audio) - 44, 'WAV length matches the generated samples');
+$check($captcha->audio($challenge['id']) === $audio, 'Replaying a challenge preserves its spoken rendition');
+$second = $captcha->issue();
+$entries = session()->get('gate_pass_registration_challenges');
+$entries[$second['id']]['answer'] = $digits;
+session()->set('gate_pass_registration_challenges', $entries);
+$check($captcha->audio($second['id']) !== $audio, 'Separate challenges render the same answer differently');
+$check($captcha->verify($challenge['id'], $digits) === null, 'The supplied correct digits verify once');
+$check($captcha->verify($challenge['id'], $digits) === 'gp_captcha_expired', 'A used challenge cannot be replayed');
+$check($captcha->audio($challenge['id']) === null, 'Consumed challenge is no longer served');
+$challenge = $captcha->issue();
+$entries = session()->get('gate_pass_registration_challenges');
+$entries[$challenge['id']]['until'] = time() - 1;
+session()->set('gate_pass_registration_challenges', $entries);
+$check($captcha->verify($challenge['id'], $entries[$challenge['id']]['answer']) === 'gp_captcha_expired', 'Expiry is checked by the server');
+$challenge = $captcha->issue();
+$check($captcha->verify($challenge['id'], 'wrong') === 'gp_captcha_incorrect', 'An incorrect answer is rejected');
+$check($captcha->verify($challenge['id'], 'wrong') === 'gp_captcha_expired', 'An incorrect attempt also consumes its challenge');
+$before = $snapshot();
+$check(!$save('challenge@example.test', ['captcha_answer'=>'', 'captcha_id'=>''])['success'], 'A missing challenge cannot create an account');
+$check($before === $snapshot(), 'Challenge failure leaves accounts and memberships untouched');
+$check(!$save('optional@example.test', ['emergency_local'=>'abc'])['success'], 'Malformed supplied emergency number rejected');
+$check($save('optional@example.test', ['emergency_local'=>'','password_confirm'=>$password])['success'], 'Emergency number can be omitted with the default country code');
+$check($db->table('users')->where('email','optional@example.test')->get()->getRow()->alternative_phone === '', 'An omitted contact stores no country-code-only number');
+
 foreach (['owner','contact'] as $kind) {
     $email="$kind@example.test"; $id=$addUser($email);
     $db->table('vendor_users')->insert(['vendor_id'=>101,'vendor_role_id'=>1,'user_id'=>$id,'is_owner'=>$kind==='owner'?1:0,'status'=>'active','deleted'=>0]);

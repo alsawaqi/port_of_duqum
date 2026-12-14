@@ -30,6 +30,13 @@ $items = [
                 <span><?php echo esc($item["label"]); ?></span>
             </a>
         <?php endforeach; ?>
+        <?php if ($active === "scan") { ?>
+            <button type="button" id="btn_scan_phone" class="gp-sec-hub-nav-item gp-sec-phone-button"
+                    aria-controls="gp-phone-scanner" aria-expanded="false">
+                <i data-feather="smartphone" class="icon-18"></i>
+                <span><?php echo app_lang("gate_pass_scan_phone"); ?></span>
+            </button>
+        <?php } ?>
     </div>
 </nav>
 <style>
@@ -72,6 +79,8 @@ $items = [
     box-shadow: 0 6px 20px rgba(37, 99, 235, .28);
 }
 .gp-sec-hub-nav-item.is-active:hover { color: #fff; filter: brightness(1.03); }
+.gp-sec-phone-button { min-height: 44px; background: #edf6ff; color: #1454a0; border-color: #bed9f5; cursor: pointer; }
+.gp-sec-phone-button[aria-expanded="true"] { background: #dceeff; }
 @media (max-width: 576px) {
     .gp-sec-hub-nav-item { flex: 1 1 100%; justify-content: center; }
 }

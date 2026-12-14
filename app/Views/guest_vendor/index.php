@@ -6,7 +6,7 @@
                 <p><?php echo app_lang("guest_vendor_application_subtitle"); ?></p>
             </header>
             <div class="registration-layout">
-            <?php echo view('includes/public/registration_navigation', ['registration_sections' => [['gv-company', 'step_company_details'], ['gv-location', 'location'], ['gv-account', 'step_account_access'], ['gv-documents', 'documents']]]); ?>
+            <?php echo view('includes/public/registration_navigation', ['registration_sections' => [['gv-company', 'step_company_details'], ['gv-location', 'location'], ['gv-account', 'step_account_access'], ['gv-documents', 'documents'], ['gv-verification', 'gate_pass_verification']]]); ?>
 
             <?php echo form_open(
                 get_uri("guest_vendor/save"),
@@ -388,17 +388,23 @@
                     </button>
                 </div>
 
+                <div class="gv-section" id="gv-verification" tabindex="-1">
+                    <div class="gv-section-title">
+                        <h2>05. <span class="gv-section-icon"><i data-feather="lock"></i></span><?php echo app_lang("gate_pass_verification"); ?></h2>
+                        <p class="gv-help"><?php echo app_lang("gate_pass_signup_recaptcha_hint"); ?></p>
+                    </div>
+                    <?php echo view("includes/public/registration_captcha", $registration_captcha); ?>
+                </div>
             </div>
 
             <div class="gv-footer">
-                <?php echo view("signin/re_captcha"); ?>
                 <p class="note mb0">
                     Paid registrations continue to Bank Muscat. Waived registrations require admin approval. You can sign in to check your status and retry payment.
                 </p>
 
                 <a class="registration-back" href="<?php echo get_uri('signin'); ?>"><i data-feather="arrow-left" class="icon-16"></i><?php echo app_lang('guest_back_signin'); ?></a>
 
-                <button type="submit" class="btn btn-primary gv-btn">
+                <button type="submit" class="btn btn-primary gv-btn"<?php echo $registration_captcha['captcha_mode'] === 'unavailable' ? ' disabled' : ''; ?>>
                     <span class="spinner"></span>
                     <span class="btn-text"><?php echo app_lang('submit_vendor_application'); ?></span>
                     <i data-feather="arrow-right" class="icon-16"></i>
@@ -438,7 +444,7 @@
             $('#registration-fee-summary, #registration-group-summary').text(!quote ? 'Choose a vendor group to see the registration fee.' :
                 quote.error || (quote.waiver ? 'Fee waiver requested: upload Riyadha and wait for admin approval.' :
                     'Registration fee: ' + quote.currency + ' ' + quote.amount + '. Payment completes your registration.'));
-            $('#guest-vendor-form button[type=submit]').prop('disabled', !ready);
+            $('#guest-vendor-form button[type=submit]').prop('disabled', !ready || <?php echo json_encode($registration_captcha['captcha_mode'] === 'unavailable'); ?>);
             renderRegistrationDocuments(ready ? (registrationDocumentTypes[this.value] || []) : [], !!ready);
         });
 
@@ -699,6 +705,12 @@
 
                 var res = (result && result.responseJSON) ? result.responseJSON : result;
 
+                $("#guest-vendor-form").trigger("renewCaptcha");
+                if (res && res.errors && res.errors.captcha_answer) {
+                    $("#guest-vendor-form").validate().showErrors(res.errors);
+                    $("#captcha_answer").trigger("focus");
+                    return false;
+                }
                 if (res && res.errors) {
                     if (res.errors.email) showError("email", res.errors.email);
                     if (res.errors.user_email) showError("user_email", res.errors.user_email);

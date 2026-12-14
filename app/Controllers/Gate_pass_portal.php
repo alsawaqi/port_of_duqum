@@ -16,8 +16,8 @@ use App\Models\Gate_pass_scan_log_model;
 use App\Models\Gate_pass_blocked_visitors_model;
 use App\Libraries\Gate_pass_pdf;
 use App\Libraries\Payments\Eservice_payment_manager;
-use App\Libraries\Upload_security;
-use App\Libraries\UploadSecurityException;
+use App\Libraries\Gate_pass_attachments;
+use App\Libraries\Gate_pass_form;
 
 class Gate_pass_portal extends Security_Controller
 {
@@ -238,14 +238,17 @@ $view_data["currency_dropdown"] = $currency_dropdown;
 
     function save_request()
     {
-        $this->validate_submitted_data([
-            "id" => "numeric",
+        $errors = Gate_pass_form::errors($this->request->getPost(), [
+            "id" => "permit_empty|numeric",
             "company_id" => "required|numeric",
             "department_id" => "permit_empty|numeric",
             "gate_pass_purpose_id" => "required|numeric",
             "visit_from" => "required",
             "visit_to" => "required"
         ]);
+        if ($errors) {
+            return $this->response->setJSON(Gate_pass_form::failure($errors));
+        }
     
         $id = $this->request->getPost("id");
         $existing = null;
@@ -279,7 +282,7 @@ $view_data["currency_dropdown"] = $currency_dropdown;
         $visit_to   = $this->_normalize_gate_pass_datetime($this->request->getPost("visit_to"), "end");
     
         if ($visit_from && $visit_to && strtotime($visit_to) < strtotime($visit_from)) {
-            echo json_encode(["success" => false, "message" => "Invalid date range: Visit To must be after Visit From."]);
+            echo json_encode(["success" => false, "message" => app_lang("gate_pass_visit_to_after_from_hint")]);
             return;
         }
     
@@ -288,7 +291,7 @@ $view_data["currency_dropdown"] = $currency_dropdown;
     
         $days = $this->_calculate_visit_days($visit_from, $visit_to);
         if ($days < 1) {
-            echo json_encode(["success" => false, "message" => "Invalid visit dates."]);
+            echo json_encode(["success" => false, "message" => app_lang("gp_visit_dates_invalid")]);
             return;
         }
 
@@ -384,7 +387,8 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             if ($id) {
                 $chk = $this->_gate_pass_attachments_complete_if_has_parties((int) $save_id);
                 if (!$chk["ok"]) {
-                    throw new \RuntimeException($chk["message"]);
+                    $db->transRollback();
+                    return $this->response->setJSON(["success" => false, "message" => $chk["message"]]);
                 }
             }
     
@@ -418,11 +422,8 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             log_message('error', 'Gate pass save_request error: ' . $e->getMessage() . ' in ' . $e->getFile() . ' on line ' . $e->getLine());
             log_message('error', 'Stack trace: ' . $e->getTraceAsString());
             
-            // Return detailed error in development, generic in production
+            // Return only the user-facing tariff or save message.
             $error_message = app_lang($this->Gate_pass_requests_model->tariff_error ?: "error_occurred");
-            if (ENVIRONMENT !== 'production') {
-                $error_message .= " (" . $e->getMessage() . ")";
-            }
             
             echo json_encode(["success" => false, "message" => $error_message]);
         }
@@ -746,21 +747,21 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             }
         }
 
-        foreach ($visitors as $v) {
+        foreach ($visitors as $index => $v) {
             $idPath = trim((string) ($v->id_attachment_path ?? ""));
             if ($idPath === "") {
-                return ["ok" => false, "message" => app_lang("gate_pass_attachments_required_submit")];
+                return ["ok" => false, "message" => sprintf(app_lang("gp_visitor_missing_file"), $index + 1, app_lang("gate_pass_id_attachment"))];
             }
             $vrole = strtolower(trim((string) ($v->role ?? "visitor")));
             if ($vrole === "driver") {
                 $dlPath = trim((string) ($v->driving_license_attachment_path ?? ""));
                 if ($dlPath === "") {
-                    return ["ok" => false, "message" => app_lang("gate_pass_driving_license_required_driver")];
+                    return ["ok" => false, "message" => sprintf(app_lang("gp_visitor_missing_file"), $index + 1, app_lang("driving_license_attachment"))];
                 }
             }
         }
 
-        foreach ($vehicles as $veh) {
+        foreach ($vehicles as $index => $veh) {
             $plate = strtoupper(trim((string)($veh->plate_no ?? "")));
             if ((int)($veh->is_international_plate ?? 0) === 1) {
                 if (trim((string)($veh->plate_country ?? "")) === "" || !gate_pass_international_plate_no_is_valid((string)($veh->international_plate_no ?? $veh->plate_no ?? ""))) {
@@ -771,7 +772,7 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             }
             $mulkiyah = gate_pass_vehicle_mulkiyah_path_value($veh);
             if ($mulkiyah === "") {
-                return ["ok" => false, "message" => app_lang("gate_pass_mulkiyah_required")];
+                return ["ok" => false, "message" => sprintf(app_lang("gp_vehicle_missing_file"), $index + 1, app_lang("gate_pass_mulkiyah_attachment"))];
             }
         }
 
@@ -1188,7 +1189,7 @@ $view_data["currency_dropdown"] = $currency_dropdown;
         }
 
         try {
-            return \App\Libraries\Gate_pass_qr::png($token, $scale);
+            return \App\Libraries\Gate_pass_qr::png(\App\Libraries\Gate_pass_qr::passPayload($token), $scale);
         } catch (\Throwable $e) {
             log_message("error", "Gate pass QR generation failed: " . $e->getMessage());
             return "";
@@ -1330,11 +1331,6 @@ $view_data["currency_dropdown"] = $currency_dropdown;
         if ($stage === "commercial"
             && $this->Gate_pass_commercial_users_model->is_commercial_user($uid)
             && $this->_company_matches_pivot($uid, $cid, "gate_pass_commercial_users")) {
-            return true;
-        }
-        if ($stage === "security"
-            && $this->Gate_pass_security_users_model->is_security_user($uid)
-            && $this->_company_matches_pivot($uid, $cid, "gate_pass_security_users")) {
             return true;
         }
         if ($stage === "rop"
@@ -1596,8 +1592,8 @@ $view_data["currency_dropdown"] = $currency_dropdown;
 
     function save_visitor()
     {
-        $this->validate_submitted_data([
-            "id" => "numeric",
+        $errors = Gate_pass_form::errors($this->request->getPost(), [
+            "id" => "permit_empty|numeric",
             "gate_pass_request_id" => "required|numeric",
             "full_name" => "required",
             "id_type" => "required|max_length[100]",
@@ -1607,6 +1603,9 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             "visitor_company" => "required",
             "role" => "required|in_list[visitor,driver,passenger]",
         ]);
+        if ($errors) {
+            return $this->response->setJSON(Gate_pass_form::failure($errors));
+        }
 
         $id = $this->request->getPost("id");
         $request_id = (int)$this->request->getPost("gate_pass_request_id");
@@ -1637,11 +1636,6 @@ $view_data["currency_dropdown"] = $currency_dropdown;
         $phone = trim((string) $this->request->getPost("phone"));
         $visitor_company = trim((string) $this->request->getPost("visitor_company"));
         $role = trim((string) $this->request->getPost("role"));
-
-        if ($nationality === "" || $phone === "" || $visitor_company === "" || $role === "") {
-            echo json_encode(["success" => false, "message" => app_lang("field_required")]);
-            return;
-        }
 
         if (!preg_match('/^\d+$/', $phone) || strlen($phone) < 6 || strlen($phone) > 20) {
             echo json_encode(["success" => false, "message" => app_lang("gate_pass_phone_digits_only")]);
@@ -1697,68 +1691,25 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             $data["blocked_at"] = null;
         }
 
-        $upload_dir_rel = "gate_pass_visitors/request_" . $request_id . "/";
-        $upload_dir = WRITEPATH . "uploads/" . $upload_dir_rel;
+        $fields = ['id_attachment_path' => true, 'visa_attachment_path' => false, 'photo_attachment_path' => false];
+        if ($role === "driver") {
+            $fields['driving_license_attachment_path'] = true;
+        } else {
+            $data['driving_license_attachment_path'] = '';
+        }
 
-        $attachment_fields = [
-            "id_attachment_path",
-            "visa_attachment_path",
-            "photo_attachment_path",
-            "driving_license_attachment_path"
-        ];
+        $attachments = new Gate_pass_attachments();
+        $save_id = 0;
         try {
-            $uploadSecurity = new Upload_security();
-            foreach ($attachment_fields as $fieldToValidate) {
-                $fileToValidate = $this->request->getFile($fieldToValidate);
-                if ($fileToValidate && $fileToValidate->isValid() && !$fileToValidate->hasMoved()) {
-                    $uploadSecurity->validateUploadedFile(
-                        $fileToValidate,
-                        Upload_security::CONTEXT_SECURITY_DOCUMENT
-                    );
-                }
+            $data += $attachments->store($this->request->getFiles(), $fields, $existing, "gate_pass_visitors/request_{$request_id}/");
+            $save_id = $this->Gate_pass_request_visitors_model->ci_save(clean_data($data), $id);
+        } catch (\DomainException $e) {
+            return $this->response->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } finally {
+            if (!$save_id) {
+                $attachments->discardNewFiles();
             }
-            foreach ($attachment_fields as $field) {
-                $file = $this->request->getFile($field);
-                if ($file && $file->isValid() && !$file->hasMoved()) {
-                    $stored = $uploadSecurity->storeUploadedFile(
-                        $file,
-                        $upload_dir,
-                        Upload_security::CONTEXT_SECURITY_DOCUMENT,
-                        $field . '_'
-                    );
-                    $data[$field] = $upload_dir_rel . $stored['stored_name'];
-                } elseif ($existing && !empty($existing->{$field})) {
-                    $data[$field] = $existing->{$field};
-                }
-            }
-        } catch (UploadSecurityException $e) {
-            log_message('notice', 'Gate-pass visitor attachment rejected.');
-            return $this->response->setStatusCode(422)->setJSON([
-                'success' => false,
-                'message' => app_lang('invalid_file_type'),
-            ]);
         }
-
-        $idPath = trim((string) ($data["id_attachment_path"] ?? ""));
-        if ($idPath === "") {
-            echo json_encode(["success" => false, "message" => app_lang("gate_pass_attachments_required_submit")]);
-            return;
-        }
-
-        $dlPath = trim((string) ($data["driving_license_attachment_path"] ?? ""));
-        if ($role === "driver" && $dlPath === "") {
-            echo json_encode(["success" => false, "message" => app_lang("gate_pass_driving_license_required_driver")]);
-            return;
-        }
-
-        if ($role !== "driver") {
-            $data["driving_license_attachment_path"] = "";
-        }
-
-        $data = clean_data($data);
-
-        // The model changes the visitor list and fee in one transaction.
-        $save_id = $this->Gate_pass_request_visitors_model->ci_save($data, $id);
 
         if ($save_id) {
             $saved_v = $this->Gate_pass_request_visitors_model->get_details(["id" => (int)$save_id])->getRow();
@@ -2019,10 +1970,13 @@ $view_data["currency_dropdown"] = $currency_dropdown;
 
     function save_vehicle()
     {
-        $this->validate_submitted_data([
-            "id" => "numeric",
+        $errors = Gate_pass_form::errors($this->request->getPost(), [
+            "id" => "permit_empty|numeric",
             "gate_pass_request_id" => "required|numeric",
         ]);
+        if ($errors) {
+            return $this->response->setJSON(Gate_pass_form::failure($errors));
+        }
 
         $id = $this->request->getPost("id");
         $request_id = (int)$this->request->getPost("gate_pass_request_id");
@@ -2074,42 +2028,19 @@ $view_data["currency_dropdown"] = $currency_dropdown;
             "color" => null,
         ], (array) ($plate_payload["data"] ?? []));
 
-        $upload_dir_rel = "gate_pass_vehicles/request_" . $request_id . "/";
-        $upload_dir = WRITEPATH . "uploads/" . $upload_dir_rel;
-        $mulFile = $this->request->getFile("mulkiyah_attachment_path");
-        if ($mulFile && $mulFile->isValid() && !$mulFile->hasMoved()) {
-            try {
-                $stored = (new Upload_security())->storeUploadedFile(
-                    $mulFile,
-                    $upload_dir,
-                    Upload_security::CONTEXT_SECURITY_DOCUMENT,
-                    'mulkiyah_'
-                );
-            } catch (UploadSecurityException $e) {
-                log_message('notice', 'Gate-pass vehicle attachment rejected.');
-                return $this->response->setStatusCode(422)->setJSON([
-                    'success' => false,
-                    'message' => app_lang('invalid_file_type'),
-                ]);
+        $attachments = new Gate_pass_attachments();
+        $save_id = 0;
+        try {
+            $data += $attachments->store($this->request->getFiles(), ['mulkiyah_attachment_path' => true],
+                $existing, "gate_pass_vehicles/request_{$request_id}/");
+            $save_id = $this->Gate_pass_request_vehicles_model->ci_save(clean_data($data), $id);
+        } catch (\DomainException $e) {
+            return $this->response->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } finally {
+            if (!$save_id) {
+                $attachments->discardNewFiles();
             }
-            $data["mulkiyah_attachment_path"] = $upload_dir_rel . $stored['stored_name'];
-        } elseif ($existing && !empty($existing->mulkiyah_attachment_path)) {
-            $data["mulkiyah_attachment_path"] = $existing->mulkiyah_attachment_path;
         }
-
-        $mergedForCheck = (object)array_merge(
-            $existing ? (array)$existing : [],
-            $data
-        );
-        $mulPath = gate_pass_vehicle_mulkiyah_path_value($mergedForCheck);
-        if ($mulPath === "") {
-            echo json_encode(["success" => false, "message" => app_lang("gate_pass_mulkiyah_required")]);
-            return;
-        }
-
-        $data = clean_data($data);
-
-        $save_id = $this->Gate_pass_request_vehicles_model->ci_save($data, $id);
 
         if ($save_id) {
             $saved_veh = $this->Gate_pass_request_vehicles_model->get_details(["id" => (int)$save_id])->getRow();

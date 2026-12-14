@@ -39,6 +39,7 @@ final class Gate_pass_scan_recorder
     ): array {
         $action = strtolower(trim($action));
         if (!in_array($action, ['entry', 'exit', 'check'], true)) {
+            Portal_monitor::record('qr.action_rejected');
             return $this->failure(422, 'The requested gate movement is invalid.');
         }
 
@@ -74,7 +75,7 @@ final class Gate_pass_scan_recorder
             $validity = gate_pass_validity_status(
                 ($pass->request_valid_from ?? null) ?: ($pass->valid_from ?? null),
                 ($pass->request_valid_to ?? null) ?: ($pass->valid_to ?? null),
-                $recordedAt
+                $recordedAt . ' UTC'
             );
             if (empty($validity['is_valid'])) {
                 throw new DomainException((string)$validity['message'], 409);
@@ -156,7 +157,8 @@ final class Gate_pass_scan_recorder
                 throw new \RuntimeException('Unable to finalize the gate scan.');
             }
 
-            $this->db->transCommit();
+            $committed = $this->db->transCommit();
+            Portal_monitor::record($committed ? 'qr.action_saved' : 'qr.action_failed');
             return [
                 'success' => true,
                 'status_code' => 200,
@@ -164,9 +166,11 @@ final class Gate_pass_scan_recorder
                 'saved_count' => $savedCount,
             ];
         } catch (DomainException $exception) {
+            Portal_monitor::record('qr.action_rejected');
             $this->db->transRollback();
             return $this->failure($exception->getCode() ?: 409, $exception->getMessage());
         } catch (Throwable $exception) {
+            Portal_monitor::record('qr.action_failed');
             $this->db->transRollback();
             log_message('error', 'GATE PASS SCAN RECORDING FAILED: {message}', [
                 'message' => $exception->getMessage(),

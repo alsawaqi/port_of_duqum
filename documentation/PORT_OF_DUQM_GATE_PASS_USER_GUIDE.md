@@ -4,7 +4,7 @@
 
 **Audience:** visitors, contractors, suppliers, drivers, and authorised requesters  
 **Purpose:** create a Gate Pass portal account, request access for visitors/vehicles, follow the review process, and download an issued pass  
-**Guide version:** 19 August 2026
+**Guide version:** 19 August 2026. Registration, attachment and QR instructions revised on 30 November 2026.
 
 > **Before distribution:** replace `<PORTAL_BASE_URL>` in this guide with the organisation's published e-Services address. Do not give external users the `localhost` links; they are for local testing only.
 
@@ -30,7 +30,7 @@ The Gate Pass Portal link requires a signed-in account with active Gate Pass acc
 Prepare the following:
 
 - Your personal first name, surname (if applicable), and individual work email address.
-- Mobile number and emergency contact number, including country codes.
+- Mobile number with country code. An emergency contact number is optional.
 - A strong password and password confirmation.
 - The company, department, visit purpose, and visit dates.
 - Correct identity details and ID document for every visitor.
@@ -44,7 +44,7 @@ Use accurate identity and vehicle data. Incorrect or incomplete information can 
 
 1. Open **Gate Pass Account Application** using the account-application link.
 2. Enter your first name, optional last name, and individual work email.
-3. Enter your mobile number and emergency number with the correct country codes.
+3. Enter your mobile number and country code. If you add an emergency number, choose its country code too.
 4. Select the displayed preferred OTP/verification channel (phone or email).
 5. Create and confirm a strong password.
 6. Complete the anti-bot check and select **Submit Account Application**.
@@ -87,7 +87,7 @@ For each visitor, enter:
 
 The portal can warn you when a visitor is blocked. Do not attempt to work around a blocked-visitor warning; contact the appropriate Gate Pass/Port contact to resolve it.
 
-ID files, licences, visas, and other supporting files should be legible JPG/JPEG, PNG, or PDF files no larger than 10 MiB. Use an image file for a visitor photo.
+ID files, licences, visas, and other supporting files should be legible JPG/JPEG, PNG, or PDF files no larger than 2 MB each. Use JPEG or PNG for a visitor photo.
 
 ## 7. Add vehicles and Mulkiyah
 
@@ -97,7 +97,7 @@ Select **Add Vehicle** for each required vehicle.
 2. Upload the vehicle registration/Mulkiyah file.
 3. Save the vehicle record.
 
-Each vehicle on the request needs a Mulkiyah file before the request can be submitted, including when the form does not mark the upload with an asterisk. Use current, legible JPG/JPEG, PNG, or PDF documents no larger than 10 MiB.
+Each vehicle on the request needs a Mulkiyah file before the request can be submitted. Use current, legible JPG/JPEG, PNG, or PDF documents no larger than 2 MB each.
 
 ## 8. Submit, pay, and track the request
 
@@ -143,7 +143,9 @@ When the request is issued, the request details page shows the QR pass actions. 
 3. Check the visitor name and valid-from/valid-to dates.
 4. Present the issued QR/PDF only for the approved person, vehicle, and dates.
 
-An approved pass does not authorise access outside its validity period or for a different person/vehicle.
+Security staff can sign in, open **Gate Pass Security → Scan QR**, choose **Scan with Camera** on the tablet and point it at the pass. This also works for previously printed QR codes. A newly downloaded pass with a portal link can open the same check from the tablet's Camera app. Scanning displays validity. Choose **Save Action** separately to record a movement or check.
+
+The approved dates follow local time at the Port of Duqm. The pass applies only to the person or vehicle shown.
 
 ## 11. Account help and good practice
 

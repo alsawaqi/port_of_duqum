@@ -16,6 +16,8 @@
             <p class="gp-sec-page-desc text-off mb0"><?php echo app_lang("gate_pass_security_scan_page_hint"); ?></p>
         </div>
 
+        <?php echo view("gate_pass_security_inbox/_phone_scanner"); ?>
+
 <div class="card mb15 gp-pro-card gp-pro-scan-shell">
     <div class="p15">
         <div class="row">
@@ -58,6 +60,7 @@
 
         <hr class="mt15 mb15">
 
+        <div id="gp-scan-result" class="alert alert-danger" role="status" aria-live="polite" hidden></div>
         <div id="scan_info" style="display:none;">
             <div class="alert alert-info mb15 gp-pro-inline-alert">
                 <div class="clearfix">
@@ -153,6 +156,9 @@ $(document).ready(function () {
     let currentRequestId = 0;
     let currentGatePassId = 0;
     let currentScanNonce = "";
+    let currentLookupFromPhone = false;
+    let lookupSequence = 0;
+    let pendingLookup = null;
 
     const lookupUrl = "<?php echo get_uri('gate_pass_security_inbox/lookup_by_qr'); ?>";
     const actionUrl = "<?php echo get_uri('gate_pass_security_inbox/save_scan_action'); ?>";
@@ -212,7 +218,7 @@ $(document).ready(function () {
         if (!currentRequestId) return;
         const qrText = $("#qr_text").val().trim();
         if (qrText) {
-            lookup(true);
+            lookup(true, currentLookupFromPhone);
         } else if ($.fn.DataTable && $.fn.DataTable.isDataTable($("#gp-scan-visitors-table"))) {
             $("#gp-scan-visitors-table").DataTable().ajax.reload(null, false);
         }
@@ -306,15 +312,38 @@ $(document).ready(function () {
         return ids;
     }
 
-    function lookup(silent){
+    function clearScan() {
+        currentRequestId = 0;
+        currentGatePassId = 0;
+        currentScanNonce = "";
+        currentLookupFromPhone = false;
+        $("#gp-scan-result").prop("hidden", true).text("");
+        $("#scan_info, #scan_tables").hide();
+        $("#btn_save_action").prop("disabled", true);
+    }
+
+    function cancelLookup() {
+        lookupSequence++;
+        if (pendingLookup) {
+            pendingLookup.abort();
+            pendingLookup = null;
+            appLoader.hide();
+        }
+        clearScan();
+    }
+
+    function lookup(silent, fromPhone){
         const qrText = $("#qr_text").val().trim();
+        cancelLookup();
         if (!qrText) {
             appAlert.error("Please scan/paste QR text first.");
             return;
         }
 
         appLoader.show();
-        $.ajax({
+        const sequence = lookupSequence;
+        currentLookupFromPhone = !!fromPhone;
+        pendingLookup = $.ajax({
             url: lookupUrl,
             type: "POST",
             dataType: "json",
@@ -323,14 +352,14 @@ $(document).ready(function () {
                 "<?php echo csrf_token(); ?>": "<?php echo csrf_hash(); ?>"
             },
             success: function(res){
-                appLoader.hide();
+                if (sequence !== lookupSequence) return;
                 if (!res || !res.success) {
                     currentScanNonce = "";
                     currentGatePassId = 0;
                     $("#scan_info").hide();
                     $("#scan_tables").hide();
                     $("#btn_save_action").prop("disabled", true);
-                    appAlert.error(res && res.message ? res.message : "Not found");
+                    $("#gp-scan-result").text(res && res.message ? res.message : <?php echo json_encode(app_lang("gp_scan_not_found")); ?>).prop("hidden", false);
                     return;
                 }
 
@@ -343,58 +372,91 @@ $(document).ready(function () {
                 initTables(currentRequestId);
 
                 if (!silent) {
-                    appAlert.success("Gate pass loaded.");
+                    appAlert.success(<?php echo json_encode(app_lang("gp_scan_loaded")); ?>);
                 }
             },
-            error: function(){
+            error: function(xhr){
+                if (sequence !== lookupSequence) return;
+                clearScan();
+                const fallback = (xhr.status === 401 || xhr.status === 403 || (xhr.status === 200 && !xhr.responseJSON))
+                    ? <?php echo json_encode(app_lang("gp_scan_signin_again")); ?> : <?php echo json_encode(app_lang("gp_scan_network")); ?>;
+                $("#gp-scan-result").text(xhr.status === 429 ? <?php echo json_encode(app_lang("gp_scan_rate_limit")); ?> : fallback).prop("hidden", false);
+            },
+            complete: function(){
+                if (sequence !== lookupSequence) return;
+                pendingLookup = null;
                 appLoader.hide();
-                appAlert.error("Lookup failed.");
             }
         });
     }
 
-    $("#btn_lookup").on("click", lookup);
+    try {
+        const pending = sessionStorage.getItem("gatePassPendingScan");
+        sessionStorage.removeItem("gatePassPendingScan");
+        if (pending) {
+            const scan = JSON.parse(pending);
+            if (scan && /^[a-f0-9]{64}$/i.test(scan.token) && scan.expires > Date.now() && scan.expires <= Date.now() + 300000) {
+                $("#qr_text").val(scan.token);
+                lookup(false, true);
+            } else {
+                $("#gp-scan-result").text(<?php echo json_encode(app_lang("gp_scan_handoff_help")); ?>).prop("hidden", false);
+            }
+        }
+    } catch (e) { /* Manual and camera scans also work without session storage. */ }
+
+    $("#btn_lookup").on("click", function () { lookup(false); });
+    $("#qr_text").on("input", cancelLookup);
     $("#qr_text").on("keydown", function(e){
         if (e.key === "Enter") lookup();
     });
+
+    document.getElementById("gp-phone-scanner").addEventListener("gate-pass-qr-decoded", function (event) {
+        $("#qr_text").val(event.detail.text);
+        lookup(false, true);
+    });
+
+    document.getElementById("gp-phone-scanner").addEventListener("gate-pass-qr-starting", cancelLookup);
 
     $("#btn_save_action").on("click", function(){
         if (!currentGatePassId || !currentScanNonce) return;
 
         const action = $("#scan_action").val();
         const note = $("#scan_note").val();
+        const sequence = lookupSequence;
+        const focusForNextScan = !currentLookupFromPhone;
+        const payload = {
+            gate_pass_id: currentGatePassId,
+            scan_nonce: currentScanNonce,
+            action: action,
+            note: note,
+            visitor_ids: selectedVisitorIds(),
+            "<?php echo csrf_token(); ?>": "<?php echo csrf_hash(); ?>"
+        };
+        currentScanNonce = "";
+        currentGatePassId = 0;
+        $("#btn_save_action").prop("disabled", true);
 
         appLoader.show();
         $.ajax({
             url: actionUrl,
             type: "POST",
             dataType: "json",
-            data: {
-                gate_pass_id: currentGatePassId,
-                scan_nonce: currentScanNonce,
-                action: action,
-                note: note,
-                visitor_ids: selectedVisitorIds(),
-                "<?php echo csrf_token(); ?>": "<?php echo csrf_hash(); ?>"
-            },
+            data: payload,
             success: function(res){
                 appLoader.hide();
-                currentScanNonce = "";
-                currentGatePassId = 0;
-                $("#btn_save_action").prop("disabled", true);
-                $("#qr_text").val("").trigger("focus");
+                if (sequence === lookupSequence) {
+                    $("#qr_text").val("");
+                    if (focusForNextScan) $("#qr_text").trigger("focus");
+                }
                 if (res && res.success) {
                     appAlert.success(res.message || "Saved");
-                    $("#scan_note").val("");
+                    if (sequence === lookupSequence) $("#scan_note").val("");
                 } else {
                     appAlert.error(res && res.message ? res.message : "Error");
                 }
             },
             error: function(xhr){
                 appLoader.hide();
-                currentScanNonce = "";
-                currentGatePassId = 0;
-                $("#btn_save_action").prop("disabled", true);
                 const message = xhr && xhr.responseJSON && xhr.responseJSON.message
                     ? xhr.responseJSON.message
                     : "Error saving action. Scan the QR again.";
@@ -406,5 +468,6 @@ $(document).ready(function () {
     if (typeof feather !== "undefined") feather.replace();
 });
 </script>
+<script src="<?php echo esc(base_url('assets/js/gate-pass-phone-scanner.js')); ?>?v=1" defer></script>
     </div>
 </div>

@@ -242,6 +242,7 @@ $vehicle_row_type_options_html = $render_options($vehicle_row_type_options);
 </div>
 
 <?php echo form_close(); ?>
+<?php echo view("gate_pass_includes/form_validation", ["form_id" => "gp-request-form"]); ?>
 
 <script>
 $(document).ready(function () {

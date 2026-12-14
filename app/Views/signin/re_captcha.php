@@ -18,6 +18,9 @@ if ($site_key && $secret_key) {
         </div>
 
         <script type="text/javascript" src="https://www.google.com/recaptcha/api.js?hl=<?php echo rawurlencode(app_lang('language_locale')); ?>"></script>
+        <?php if (!empty($gate_pass_registration)) { ?>
+            <script>window.gpResetRegistrationCaptcha = function () { if (window.grecaptcha && grecaptcha.reset) grecaptcha.reset(); };</script>
+        <?php } ?>
 
     <?php } else if ($re_captcha_protocol === "v3") { ?>
 
@@ -30,6 +33,18 @@ if ($site_key && $secret_key) {
         </div>
 
         <script>
+            <?php if (!empty($gate_pass_registration)) { ?>
+            window.gpResetRegistrationCaptcha = function () {
+                var field = document.getElementById('re_captcha_token');
+                field.value = '';
+                if (window.grecaptcha) grecaptcha.ready(function () {
+                    grecaptcha.execute(<?php echo json_encode($site_key); ?>, {action: 'submit'}).then(function (token) { field.value = token; });
+                });
+            };
+            window.gpResetRegistrationCaptcha();
+            setInterval(function () { if (!document.hidden) window.gpResetRegistrationCaptcha(); }, 90000);
+            document.addEventListener('visibilitychange', function () { if (!document.hidden) window.gpResetRegistrationCaptcha(); });
+            <?php } else { ?>
             grecaptcha.ready(function() {
                 grecaptcha.execute(<?php echo json_encode($site_key); ?>, {
                     action: 'submit'
@@ -37,6 +52,7 @@ if ($site_key && $secret_key) {
                     document.getElementById('re_captcha_token').value = token;
                 });
             });
+            <?php } ?>
         </script>
 
 <?php }

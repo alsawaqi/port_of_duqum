@@ -115,7 +115,7 @@ final class Gate_pass_pdf extends Pdf
             throw new \DomainException('Only an issued, active pass may use the approved transcript.');
         }
         $data = self::details($request, $pass, $visitors, $vehicles, $payment);
-        $qr = Gate_pass_qr::png((string) ($pass->qr_token ?? ''), 6);
+        $qr = Gate_pass_qr::png(Gate_pass_qr::passPayload((string) ($pass->qr_token ?? '')), 6);
         $this->passNumber = (string) ($pass->gate_pass_no ?? '');
         $this->SetSubject($this->passNumber);
         $this->AddPage('P', 'A4');

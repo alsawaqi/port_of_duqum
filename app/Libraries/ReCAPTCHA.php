@@ -5,6 +5,7 @@ namespace App\Libraries;
 
 class ReCAPTCHA {
 
+    private bool $providerUnavailable = false;
     private $re_captcha_secret_key;
     private $re_captcha_protocol;
     private $re_captcha_enabled;
@@ -19,6 +20,70 @@ class ReCAPTCHA {
         )));
         $this->re_captcha_enabled = $this->_env_bool("PODC_RECAPTCHA_ENABLED");
         $this->re_captcha_required = $this->_env_bool("PODC_RECAPTCHA_REQUIRED") === true;
+    }
+
+    public function gatePassRegistrationMode(): string {
+        return $this->registrationMode();
+    }
+
+    public function registrationMode(): string {
+        if ($this->re_captcha_enabled === false) {
+            return 'local';
+        }
+        $siteKey = trim((string)(getenv("PODC_RECAPTCHA_SITE_KEY") ?: get_setting("re_captcha_site_key")));
+        if ($siteKey !== '' && $this->re_captcha_secret_key !== '' && in_array($this->re_captcha_protocol, ['v2', 'v3'], true)) {
+            return 'provider';
+        }
+        if ($this->re_captcha_required || $this->re_captcha_enabled === true || $siteKey !== '' || $this->re_captcha_secret_key !== '') {
+            return 'unavailable';
+        }
+        return 'local';
+    }
+
+    public function registrationData(string $purpose): array {
+        $mode = $this->registrationMode();
+        return [
+            'captcha_mode' => $mode,
+            'captcha_purpose' => $purpose,
+            'challenge' => $mode === 'local' ? (new Gate_pass_captcha())->issue($purpose) : null,
+        ];
+    }
+
+    public function registrationFailure(string $purpose, array $post): ?array {
+        $mode = $this->registrationMode();
+        if ($mode === 'local') {
+            $id = $post['captcha_id'] ?? null;
+            $answer = $post['captcha_answer'] ?? null;
+            $error = (new Gate_pass_captcha())->verify(
+                is_string($id) ? $id : '',
+                is_string($answer) ? $answer : '',
+                $purpose
+            );
+            if ($error === null) {
+                Portal_monitor::record($purpose . '.captcha_passed');
+                return null;
+            }
+            $reason = !is_string($answer) || trim($answer) === '' ? 'missing'
+                : ($error === 'gp_captcha_expired' ? 'expired' : 'incorrect');
+            Portal_monitor::record($purpose . '.captcha_' . $reason);
+            $message = app_lang(is_string($answer) && trim($answer) !== '' ? $error : 'gp_captcha_prompt');
+            return ['success' => false, 'message' => $message, 'errors' => ['captcha_answer' => $message]];
+        }
+
+        if ($mode === 'unavailable') {
+            Portal_monitor::record($purpose . '.captcha_unavailable');
+            return ['success' => false, 'message' => app_lang('gp_captcha_unavailable')];
+        }
+        $token = $post[$this->re_captcha_protocol === 'v3' ? 're_captcha_token' : 'g-recaptcha-response'] ?? null;
+        $this->providerUnavailable = false;
+        $missing = !is_string($token) || trim($token) === '';
+        if ($missing || $this->validate_recaptcha(false) !== true) {
+            $reason = $missing ? 'missing' : ($this->providerUnavailable ? 'unavailable' : 'rejected');
+            Portal_monitor::record($purpose . '.captcha_' . $reason);
+            return ['success' => false, 'message' => app_lang('gp_captcha_provider_retry')];
+        }
+        Portal_monitor::record($purpose . '.captcha_passed');
+        return null;
     }
 
     public function validate_recaptcha($show_error = true) {
@@ -115,6 +180,7 @@ class ReCAPTCHA {
     }
 
     private function _verify_with_provider(string $token): ?array {
+        $this->providerUnavailable = true;
         if (!function_exists("curl_init")) {
             return null;
         }
@@ -146,6 +212,8 @@ class ReCAPTCHA {
             return null;
         }
         $decoded = json_decode($raw, true);
+        $this->providerUnavailable = !is_array($decoded) || !isset($decoded['success'])
+            || (bool)array_intersect(['missing-input-secret', 'invalid-input-secret'], (array)($decoded['error-codes'] ?? []));
         return is_array($decoded) ? $decoded : null;
     }
 

@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Libraries\Portal_monitor;
+
 use App\Libraries\Auth\MfaProviderFactory;
 use App\Libraries\Auth\MfaProviderInterface;
 use App\Libraries\Auth\OmanMobileNumber;
@@ -265,7 +267,21 @@ class Auth_security_model extends Crud_model
     ): void {
         try {
             $request = service('request');
-            $this->db->table($this->db->prefixTable('auth_audit_events'))->insert([
+            $event = match ($eventType) {
+                'login_failed' => 'signin.failed',
+                'login_locked' => 'signin.locked',
+                'login_throttled' => 'signin.throttled',
+                'login_success' => 'signin.success',
+                'login_denied' => 'signin.denied',
+                'logout' => 'signin.logout',
+                'mfa_configuration_error', 'mfa_delivery_failed', 'password_reset_delivery_failed' => 'signin.delivery_failed',
+                default => str_starts_with($eventType, 'mfa_challenge_') && !in_array($eventType, ['mfa_challenge_sent', 'mfa_challenge_verified'], true)
+                    ? 'signin.mfa_failed' : null,
+            };
+            if ($event !== null) {
+                Portal_monitor::record($event);
+            }
+            $saved = $this->db->table($this->db->prefixTable('auth_audit_events'))->insert([
                 'user_id' => $userId ?: null,
                 'event_type' => substr($eventType, 0, 64),
                 'outcome' => substr($outcome, 0, 32),
@@ -280,7 +296,11 @@ class Auth_security_model extends Crud_model
                     : null,
                 'created_at' => gmdate('Y-m-d H:i:s'),
             ]);
+            if (!$saved) {
+                Portal_monitor::record('signin.audit_failed');
+            }
         } catch (\Throwable $exception) {
+            Portal_monitor::record('signin.audit_failed');
             $this->logStorageFailure('append authentication audit event', $exception);
         }
     }

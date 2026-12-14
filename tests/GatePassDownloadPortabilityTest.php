@@ -60,7 +60,7 @@ foreach (['english','arabic'] as $locale) {
             "$controllerName does not display tomorrow as the visit end date");
     }
     $request=(object)['id'=>1,'reference'=>'PDF-QA','visit_from'=>'2026-09-01','visit_to'=>'2026-09-03 23:59:59','request_type'=>'person','fee_amount'=>3,'currency'=>'OMR','company_name'=>'QA Company','purpose_name'=>'Training','department_name'=>'IT','status'=>'rop_approved','stage'=>'issued'];
-    $pass=(object)['id'=>1,'gate_pass_request_id'=>1,'status'=>'active','gate_pass_no'=>'QA-PASS','qr_token'=>'qa-token-only','valid_from'=>'2026-09-01','valid_to'=>'2026-09-03'];
+    $pass=(object)['id'=>1,'gate_pass_request_id'=>1,'status'=>'active','gate_pass_no'=>'QA-PASS','qr_token'=>hash('sha256','sample-pass-only'),'valid_from'=>'2026-09-01','valid_to'=>'2026-09-03'];
     $details=App\Libraries\Gate_pass_pdf::details($request,$pass,[],[]);
     $check($details['to']==='2026-09-03','Calendar end date does not shift to the next day');
     $pdf=(new App\Libraries\Gate_pass_pdf())->build($request,$pass,[],[]);

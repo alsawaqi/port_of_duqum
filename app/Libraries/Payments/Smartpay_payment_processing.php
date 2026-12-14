@@ -2,6 +2,8 @@
 
 namespace App\Libraries\Payments;
 
+use App\Libraries\Portal_monitor;
+
 use Throwable;
 
 /** Durable callback capture, independent bank verification, and recoverable business settlement. */
@@ -254,6 +256,7 @@ trait Smartpay_payment_processing
             if (isset($gateway)) {
                 $responseDigest = $gateway->statusResponseDigest();
             }
+            Portal_monitor::record('payment.failed');
             log_message('warning', 'SMARTPAY STATUS VERIFICATION UNAVAILABLE: {class}', ['class' => get_class($e)]);
         }
 

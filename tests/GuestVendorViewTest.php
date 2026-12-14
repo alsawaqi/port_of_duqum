@@ -65,11 +65,22 @@ function form_upload($attributes): string
 
 function view($name, $data = [], $options = []): string
 {
-    return $name === "signin/re_captcha"
-        ? '<div data-test="recaptcha-partial"></div>'
-        : "";
+    if ($name !== 'includes/public/registration_captcha') {
+        return '';
+    }
+    extract($data, EXTR_SKIP);
+    ob_start();
+    include __DIR__ . '/../app/Views/includes/public/registration_captcha.php';
+    return ob_get_clean();
 }
 
+function csrf_token(): string { return 'test_csrf'; }
+
+$registration_captcha = [
+    'captcha_mode' => 'local',
+    'captcha_purpose' => 'vendor',
+    'challenge' => ['id' => 'test-id', 'image' => null, 'audio' => '/test-audio'],
+];
 $vendor_groups_dropdown = ["" => "-"];
 $countries_dropdown = ["" => "-"];
 $regions_dropdown = ["" => "-"];
@@ -97,6 +108,8 @@ $assertContains('name="file[]"', "guest vendor documents are repeatable by file 
 $assertContains('name="issued_at[]"', "guest vendor documents are repeatable by issue date");
 $assertContains('name="expires_at[]"', "guest vendor documents are repeatable by expiry date");
 $assertContains('data-gv-document-add', "guest vendor document section exposes an add document control");
-$assertContains('data-test="recaptcha-partial"', "guest vendor registration includes CAPTCHA protection");
+$assertContains('name="captcha_answer"', "guest vendor registration includes the verification field");
+$assertContains('src="/test-audio"', "registration supports audio without image rendering");
+$assertContains('purpose: "vendor"', "refresh requests a vendor challenge");
 
 echo "Guest vendor view contract passed." . PHP_EOL;

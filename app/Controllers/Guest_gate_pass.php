@@ -2,7 +2,11 @@
 
 namespace App\Controllers;
 
+use App\Libraries\Portal_monitor;
+
 use App\Libraries\ReCAPTCHA;
+use App\Libraries\Gate_pass_captcha;
+use App\Libraries\Gate_pass_form;
 
 class Guest_gate_pass extends App_Controller
 {
@@ -22,51 +26,95 @@ class Guest_gate_pass extends App_Controller
         $view_data["topbar"] = "includes/public/registration_topbar";
         $view_data["left_menu"] = false;
         $view_data["intl_dial_codes"] = require APPPATH . "Config/intl_phone_dial_codes.php";
+        $view_data['registration_captcha'] = (new ReCAPTCHA())->registrationData('gate_pass');
+        $this->response->setHeader('Cache-Control', 'private, no-store');
         return $this->template->rander("guest_gate_pass/index", $view_data);
+    }
+
+    public function captcha_refresh()
+    {
+        if (strtolower($this->request->getMethod()) !== 'post' || (new ReCAPTCHA())->registrationMode() !== 'local') {
+            return $this->response->setStatusCode(404);
+        }
+        if (!service('throttler')->check('gp_captcha_' . hash('sha256', $this->request->getIPAddress()), 30, 60)) {
+            Portal_monitor::record('captcha.refresh_throttled');
+            return $this->response->setStatusCode(429)->setJSON(['message' => app_lang('gp_verification_busy')]);
+        }
+        $purpose = $this->request->getPost('purpose') ?? 'gate_pass';
+        if (!in_array($purpose, ['gate_pass', 'vendor', 'signin'], true)) {
+            return $this->response->setStatusCode(400);
+        }
+        return $this->response->setHeader('Cache-Control', 'private, no-store')->setJSON((new Gate_pass_captcha())->issue($purpose));
+    }
+
+    public function captcha_audio($id = '')
+    {
+        $wav = (new Gate_pass_captcha())->audio((string)$id);
+        if ($wav === null) {
+            Portal_monitor::record('captcha.audio_unavailable');
+            return $this->response->setStatusCode(404);
+        }
+        return $this->response->setHeader('Cache-Control', 'private, no-store')->setContentType('audio/wav')->setBody($wav);
+    }
+
+    public function verify()
+    {
+        return $this->response->setHeader('Cache-Control', 'private, no-store')
+            ->setHeader('Referrer-Policy', 'no-referrer')->setHeader('X-Robots-Tag', 'noindex')
+            ->setBody(view('guest_gate_pass/verify'));
     }
 
     function save()
     {
         // Create a new identity, or add requester access after verifying its current password.
-        $this->validate_submitted_data([
-            "first_name" => "required",
-            "last_name" => "permit_empty",
+        Portal_monitor::record('gate_pass.attempt');
+        $post = $this->request->getPost();
+        $errors = Gate_pass_form::errors($post, [
+            "first_name" => "required|string",
+            "last_name" => "permit_empty|string",
             "email" => "required|valid_email",
             "phone_country_code" => "required|max_length[12]",
             "phone_local" => "required|regex_match[/^\d{4,15}$/]",
-            "emergency_country_code" => "required|max_length[12]",
-            "emergency_local" => "required|regex_match[/^\d{4,15}$/]",
+            "emergency_country_code" => "permit_empty|max_length[12]",
+            "emergency_local" => "permit_empty|regex_match[/^\d{4,15}$/]",
             "otp_channel" => "required|in_list[email,phone]",
-            "password" => "permit_empty",
-            "password_confirm" => "permit_empty"
+            "password" => "required|string",
+            "password_confirm" => "permit_empty|string"
         ]);
+
+        $phoneDial = $this->_normalize_dial_code(is_string($post["phone_country_code"] ?? null) ? $post["phone_country_code"] : '');
+        $emergencyDigits = is_string($post["emergency_local"] ?? null) ? trim($post["emergency_local"]) : '';
+        $emergencyDial = $this->_normalize_dial_code(is_string($post["emergency_country_code"] ?? null) ? $post["emergency_country_code"] : '');
+        if (!$this->_is_allowed_dial($phoneDial)) {
+            $errors["phone_country_code"] = sprintf(app_lang("gp_choose_phone_code"), app_lang("gate_pass_phone_number"));
+        }
+        if ($emergencyDigits !== "" && !$this->_is_allowed_dial($emergencyDial)) {
+            $errors["emergency_country_code"] = sprintf(app_lang("gp_choose_phone_code"), app_lang("gate_pass_emergency_number"));
+        }
+        if ($errors) {
+            Portal_monitor::record('gate_pass.validation');
+            echo json_encode(Gate_pass_form::failure($errors));
+            return;
+        }
+
+        if (!service('throttler')->check('gp_register_' . hash('sha256', $this->request->getIPAddress()), 30, 60)) {
+            Portal_monitor::record('gate_pass.throttled');
+            echo json_encode(['success' => false, 'message' => app_lang('gp_verification_busy')]);
+            return;
+        }
+        $failure = (new ReCAPTCHA())->registrationFailure('gate_pass', $post);
+        if ($failure !== null) {
+            echo json_encode($failure);
+            return;
+        }
 
         $users_table = $this->db->prefixTable("users");
         $gp_users_table = $this->db->prefixTable("gate_pass_users");
-
-        $email = strtolower(trim($this->request->getPost("email")));
-        $password = (string) $this->request->getPost("password");
-        $password_confirm = (string) $this->request->getPost("password_confirm");
-
-        $phoneDial = $this->_normalize_dial_code($this->request->getPost("phone_country_code"));
-        $emergencyDial = $this->_normalize_dial_code($this->request->getPost("emergency_country_code"));
-        if (!$this->_is_allowed_dial($phoneDial) || !$this->_is_allowed_dial($emergencyDial)) {
-            echo json_encode([
-                "success" => false,
-                "message" => app_lang("gate_pass_invalid_country_code"),
-            ]);
-            return;
-        }
-
-        $phone = $this->_merge_e164($phoneDial, (string) $this->request->getPost("phone_local"));
-        $emergencyNumber = $this->_merge_e164($emergencyDial, (string) $this->request->getPost("emergency_local"));
-        if ($phone === "" || $emergencyNumber === "") {
-            echo json_encode([
-                "success" => false,
-                "message" => app_lang("gate_pass_invalid_phone_numbers"),
-            ]);
-            return;
-        }
+        $email = strtolower(trim($post["email"]));
+        $password = (string)$post["password"];
+        $password_confirm = (string)($post["password_confirm"] ?? "");
+        $phone = $this->_merge_e164($phoneDial, $post["phone_local"]);
+        $emergencyNumber = $emergencyDigits === "" ? "" : $this->_merge_e164($emergencyDial, $emergencyDigits);
 
         $local = preg_replace('/[^A-Za-z0-9]/', '', strstr($email, "@", true) ?: "");
         if ($local === "") {
@@ -87,6 +135,7 @@ class Guest_gate_pass extends App_Controller
             }
             $suffix++;
             if ($suffix > 9999) {
+                Portal_monitor::record('gate_pass.save_failed');
                 echo json_encode(["success" => false, "message" => app_lang("gate_pass_username_allocate_failed")]);
                 return;
             }
@@ -104,16 +153,8 @@ class Guest_gate_pass extends App_Controller
             [$email]
         )->getRow();
 
-        if ($password === "") {
-            echo json_encode([
-                "success" => false,
-                "message" => app_lang("password_is_required"),
-                "errors" => ["password" => app_lang("password_is_required")]
-            ]);
-            return;
-        }
-
         if (!$existing_user && $password_confirm === "") {
+            Portal_monitor::record('gate_pass.validation');
             echo json_encode([
                 "success" => false,
                 "message" => app_lang("password_confirm_required"),
@@ -123,6 +164,7 @@ class Guest_gate_pass extends App_Controller
         }
 
         if ($password_confirm !== "" && $password !== $password_confirm) {
+            Portal_monitor::record('gate_pass.validation');
             echo json_encode([
                 "success" => false,
                 "message" => app_lang("passwords_do_not_match"),
@@ -134,6 +176,7 @@ class Guest_gate_pass extends App_Controller
         $policyErrors = $existing_user ? [] : $this->Users_model->password_policy_errors($password);
         if ($policyErrors) {
             $message = implode(" ", $policyErrors);
+            Portal_monitor::record('gate_pass.validation');
             echo json_encode([
                 "success" => false,
                 "message" => esc($message),
@@ -141,9 +184,6 @@ class Guest_gate_pass extends App_Controller
             ]);
             return;
         }
-
-        $ReCAPTCHA = new ReCAPTCHA();
-        $ReCAPTCHA->validate_recaptcha(true);
 
         $this->db->transBegin();
 
@@ -217,6 +257,7 @@ class Guest_gate_pass extends App_Controller
 
             if (!$existing_pivot_by_user && $existing_pivot_by_username) {
                 $this->db->transRollback();
+                Portal_monitor::record('gate_pass.duplicate');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("gate_pass_username_exists"),
@@ -250,7 +291,8 @@ class Guest_gate_pass extends App_Controller
                 $err = $this->db->error();
                 throw new \RuntimeException("Transaction failed: " . ($err["message"] ?: "unknown"));
             }
-            $this->db->transCommit();
+            $committed = $this->db->transCommit();
+            Portal_monitor::record($committed ? 'gate_pass.saved' : 'gate_pass.save_failed');
 
             echo json_encode([
                 "success" => true,
@@ -259,12 +301,14 @@ class Guest_gate_pass extends App_Controller
         } catch (\DomainException $e) {
             $this->db->transRollback();
             $message = app_lang("gate_pass_registration_auth_help");
+            Portal_monitor::record('gate_pass.identity');
             echo json_encode(["success" => false, "message" => $message,
                 "errors" => ["password" => $message]]);
         } catch (\Throwable $e) {
             $this->db->transRollback();
-            log_message("error", "Guest gate-pass registration failed: {exception}", [
-                "exception" => $e,
+            Portal_monitor::record('gate_pass.save_failed');
+            log_message("error", "Guest gate-pass registration failed: {class}", [
+                "class" => get_class($e),
             ]);
             echo json_encode(["success" => false, "message" => app_lang("error_occurred")]);
         }

@@ -1,5 +1,7 @@
 <?php
 
+use App\Libraries\Portal_monitor;
+
 use App\Controllers\Security_Controller;
 use App\Controllers\App_Controller;
 use App\Libraries\Pdf;
@@ -462,6 +464,19 @@ if (!function_exists('send_app_mail')) {
 
     function send_app_mail($to, $subject, $message, $optoins = array(), $convert_message_to_html = true) {
 
+        try {
+            $sent = portal_deliver_mail($to, $subject, $message, $optoins, $convert_message_to_html);
+        } catch (\Throwable $exception) {
+            Portal_monitor::record('email.failed');
+            throw $exception;
+        }
+        if (!$sent) {
+            Portal_monitor::record('email.failed');
+        }
+        return $sent;
+    }
+
+    function portal_deliver_mail($to, $subject, $message, $optoins, $convert_message_to_html) {
         $emails_for_log = $to;
         if ($to && is_array($to)) {
             $emails_for_log = implode(',', $to);
@@ -3856,13 +3871,17 @@ if (!function_exists('gate_pass_validity_status')) {
     {
         $valid_from = trim((string) $valid_from);
         $valid_to = trim((string) $valid_to);
-        $now = trim((string) ($now ?: date("Y-m-d H:i:s")));
+        // Visit dates describe access at the port, regardless of the server or officer's timezone.
+        $port_time = new DateTimeZone('Asia/Muscat');
+        try {
+            $from = $valid_from !== "" ? new DateTimeImmutable($valid_from, $port_time) : null;
+            $to = $valid_to !== "" ? new DateTimeImmutable($valid_to, $port_time) : null;
+            $instant = new DateTimeImmutable($now ?: 'now', $port_time);
+        } catch (Exception $exception) {
+            $instant = null;
+        }
 
-        $from_ts = $valid_from !== "" ? strtotime($valid_from) : false;
-        $to_ts = $valid_to !== "" ? strtotime($valid_to) : false;
-        $now_ts = strtotime($now);
-
-        if (!$from_ts || !$to_ts || !$now_ts || $to_ts < $from_ts) {
+        if (!$instant || !$from || !$to || $to < $from) {
             return [
                 "status" => "invalid_period",
                 "is_valid" => false,
@@ -3872,22 +3891,22 @@ if (!function_exists('gate_pass_validity_status')) {
             ];
         }
 
-        if ($now_ts < $from_ts) {
+        if ($instant->getTimestamp() < $from->getTimestamp()) {
             return [
                 "status" => "not_yet_valid",
                 "is_valid" => false,
                 "label" => "Not valid yet",
-                "message" => "Gate pass is not valid yet. Valid from " . date("Y-m-d H:i", $from_ts) . ".",
+                "message" => "Gate pass is not valid yet. Valid from " . $from->format("Y-m-d H:i") . ".",
                 "badge_class" => "bg-warning",
             ];
         }
 
-        if ($now_ts > $to_ts) {
+        if ($instant->getTimestamp() > $to->getTimestamp()) {
             return [
                 "status" => "expired",
                 "is_valid" => false,
                 "label" => "Expired",
-                "message" => "Gate pass has expired. Valid to " . date("Y-m-d H:i", $to_ts) . ".",
+                "message" => "Gate pass has expired. Valid to " . $to->format("Y-m-d H:i") . ".",
                 "badge_class" => "bg-danger",
             ];
         }
@@ -4214,7 +4233,7 @@ if (!function_exists('gate_pass_audit_log')) {
             $model = new \App\Models\Gate_pass_request_audit_log_model();
             $req = \Config\Services::request();
             $ip = $req ? $req->getIPAddress() : "";
-            $model->ci_save(clean_data([
+            $saved = $model->ci_save(clean_data([
                 "gate_pass_request_id" => $gate_pass_request_id,
                 "actor_user_id" => (int)($actor_user_id ?? 0),
                 "action" => substr(trim($action), 0, 100),
@@ -4223,8 +4242,11 @@ if (!function_exists('gate_pass_audit_log')) {
                 "ip_address" => substr((string)$ip, 0, 64),
                 "deleted" => 0,
             ]));
+            if (!$saved) {
+                Portal_monitor::record('gate_pass.audit_failed');
+            }
         } catch (\Throwable $e) {
-            log_message("debug", "gate_pass_audit_log skipped: " . $e->getMessage());
+            Portal_monitor::record('gate_pass.audit_failed');
         }
     }
 }

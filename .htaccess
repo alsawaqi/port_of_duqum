@@ -76,11 +76,16 @@ LimitRequestBody 67108864
     Header unset X-Content-Type-Options
     Header unset X-Frame-Options
     Header unset Referrer-Policy
+    Header unset Permissions-Policy
     Header always set X-Content-Type-Options "nosniff"
     Header always set X-Frame-Options "SAMEORIGIN"
     Header always set X-XSS-Protection "0"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set Permissions-Policy "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(self), usb=()"
+    # Only the security scanner page may request its own phone camera. Match
+    # the route suffix so index.php URLs and subdirectory installs both work.
+    # Browser permission is still required; microphones remain disabled.
+    Header always set Permissions-Policy "accelerometer=(), autoplay=(), camera=(self), display-capture=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(self), usb=()" "expr=%{REQUEST_URI} =~ m#(?i)/gate_pass_security_inbox/scan/?$#"
     Header always set Cross-Origin-Opener-Policy "same-origin-allow-popups"
     Header always set Strict-Transport-Security "max-age=31536000" "expr=%{HTTPS} == 'on'"
 </IfModule>

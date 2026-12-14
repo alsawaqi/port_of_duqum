@@ -87,7 +87,8 @@ $country_options = gate_pass_country_options_for_ui($current_plate_country);
 
   <div class="form-group gp-attach-wrap">
     <label><?php echo app_lang("gate_pass_mulkiyah_attachment"); ?> <span class="text-danger">*</span></label>
-    <input type="file" name="mulkiyah_attachment_path" <?php echo empty($mul_path) ? "required" : ""; ?> class="form-control gp-attach-input" accept="image/*,.pdf" data-allow-pdf="1">
+    <input type="file" name="mulkiyah_attachment_path" <?php echo empty($mul_path) ? "required" : ""; ?> class="form-control gp-attach-input" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('mulkiyah_attachment_path'); ?>" data-allow-pdf="1">
+    <small class="text-muted d-block"><?php echo app_lang("gp_document_hint"); ?></small>
     <div class="gp-attach-preview-zone">
       <?php
       if ($vehicle_row_id > 0 && $mul_path !== "") {
@@ -111,7 +112,6 @@ $country_options = gate_pass_country_options_for_ui($current_plate_country);
       ?>
       <div class="gp-attach-preview-new"></div>
     </div>
-    <small class="text-muted"><?php echo app_lang("gate_pass_mulkiyah_attachment_hint"); ?></small>
   </div>
 </div>
 
@@ -121,6 +121,7 @@ $country_options = gate_pass_country_options_for_ui($current_plate_country);
 </div>
 
 <?php echo form_close(); ?>
+<?php echo view("gate_pass_includes/form_validation", ["form_id" => "gp-vehicle-form"]); ?>
 
 <script>
 $(document).ready(function () {
@@ -164,7 +165,7 @@ $(document).ready(function () {
       gpClearBlobUrl($input);
       $new.empty();
       var file = this.files && this.files[0];
-      if (!file) {
+      if (!file || !$input.valid()) {
         return;
       }
       var allowPdf = $input.data("allow-pdf") == 1;

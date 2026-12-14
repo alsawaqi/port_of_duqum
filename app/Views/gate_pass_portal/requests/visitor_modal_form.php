@@ -130,7 +130,8 @@ $gp_render_existing_visitor_preview = static function (
 
   <div class="form-group gp-attach-wrap mt-2">
     <label><?php echo app_lang("gate_pass_id_attachment"); ?> <span class="text-danger">*</span></label>
-    <input type="file" name="id_attachment_path" <?php echo empty($model_info->id_attachment_path) ? "required" : ""; ?> class="form-control gp-attach-input" accept="image/*,.pdf" data-allow-pdf="1">
+    <input type="file" name="id_attachment_path" <?php echo empty($model_info->id_attachment_path) ? "required" : ""; ?> class="form-control gp-attach-input" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('id_attachment_path'); ?>" data-allow-pdf="1">
+    <small class="text-muted d-block"><?php echo app_lang("gp_document_hint"); ?></small>
     <div class="gp-attach-preview-zone">
       <?php $gp_render_existing_visitor_preview($visitor_row_id, "id_attachment_path", $model_info?->id_attachment_path ?? null, $gp_attachment_ext, $gp_is_image_ext); ?>
       <div class="gp-attach-preview-new"></div>
@@ -139,7 +140,8 @@ $gp_render_existing_visitor_preview = static function (
 
   <div class="form-group gp-attach-wrap">
     <label><?php echo app_lang("gate_pass_visa_attachment"); ?></label>
-    <input type="file" name="visa_attachment_path" class="form-control gp-attach-input" accept="image/*,.pdf" data-allow-pdf="1">
+    <input type="file" name="visa_attachment_path" class="form-control gp-attach-input" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('visa_attachment_path'); ?>" data-allow-pdf="1">
+    <small class="text-muted d-block"><?php echo app_lang("gp_document_hint"); ?></small>
     <div class="gp-attach-preview-zone">
       <?php $gp_render_existing_visitor_preview($visitor_row_id, "visa_attachment_path", $model_info?->visa_attachment_path ?? null, $gp_attachment_ext, $gp_is_image_ext); ?>
       <div class="gp-attach-preview-new"></div>
@@ -148,7 +150,8 @@ $gp_render_existing_visitor_preview = static function (
 
   <div class="form-group gp-attach-wrap">
     <label><?php echo app_lang("gate_pass_photo_attachment"); ?></label>
-    <input type="file" name="photo_attachment_path" class="form-control gp-attach-input" accept="image/*" data-allow-pdf="0">
+    <input type="file" name="photo_attachment_path" class="form-control gp-attach-input" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('photo_attachment_path'); ?>" data-allow-pdf="0">
+    <small class="text-muted d-block"><?php echo app_lang("gp_photo_hint"); ?></small>
     <div class="gp-attach-preview-zone">
       <?php $gp_render_existing_visitor_preview($visitor_row_id, "photo_attachment_path", $model_info?->photo_attachment_path ?? null, $gp_attachment_ext, $gp_is_image_ext); ?>
       <div class="gp-attach-preview-new"></div>
@@ -217,7 +220,8 @@ $gp_render_existing_visitor_preview = static function (
       <span class="text-danger gp-dl-required-star" style="<?php echo $gp_show_driving_license_initial ? "" : "display:none;"; ?>">*</span>
     </label>
     <p class="text-muted small mb8 mt0"><?php echo app_lang("gate_pass_driving_license_driver_only_hint"); ?></p>
-    <input type="file" name="driving_license_attachment_path" id="gp-dl-file" class="form-control gp-attach-input" accept="image/*,.pdf" data-allow-pdf="1"<?php echo $gp_show_driving_license_initial ? "" : " disabled"; ?>>
+    <input type="file" name="driving_license_attachment_path" id="gp-dl-file" class="form-control gp-attach-input" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('driving_license_attachment_path'); ?>" data-allow-pdf="1"<?php echo $gp_show_driving_license_initial ? "" : " disabled"; ?>>
+    <small class="text-muted d-block"><?php echo app_lang("gp_document_hint"); ?></small>
     <div class="gp-attach-preview-zone">
       <?php $gp_render_existing_visitor_preview($visitor_row_id, "driving_license_attachment_path", $model_info?->driving_license_attachment_path ?? null, $gp_attachment_ext, $gp_is_image_ext); ?>
       <div class="gp-attach-preview-new"></div>
@@ -231,6 +235,7 @@ $gp_render_existing_visitor_preview = static function (
 </div>
 
 <?php echo form_close(); ?>
+<?php echo view("gate_pass_includes/form_validation", ["form_id" => "gp-visitor-form"]); ?>
 
 <script>
 $(document).ready(function () {
@@ -249,7 +254,7 @@ $(document).ready(function () {
       gpClearBlobUrl($input);
       $new.empty();
       var file = this.files && this.files[0];
-      if (!file) {
+      if (!file || !$input.valid()) {
         return;
       }
       var allowPdf = $input.data("allow-pdf") == 1;
@@ -288,13 +293,13 @@ $(document).ready(function () {
     var isDriver = $role.val() === "driver";
     if (isDriver) {
       $wrap.show();
-      $file.prop("disabled", false);
+      $file.prop("disabled", false).prop("required", <?php echo empty($model_info->driving_license_attachment_path) ? "true" : "false"; ?>);
       $wrap.find(".gp-dl-required-star").show();
     } else {
       $wrap.hide();
       $wrap.find(".gp-dl-required-star").hide();
       gpClearBlobUrl($file);
-      $file.val("").prop("disabled", true);
+      $file.val("").prop("disabled", true).prop("required", false);
       $wrap.find(".gp-attach-preview-new").empty();
     }
   }
@@ -302,16 +307,6 @@ $(document).ready(function () {
   gpSyncDrivingLicenseSection();
 
   $("#gp-visitor-form").appForm({
-    onSubmit: function () {
-      $("#gp-dl-file").prop("disabled", false);
-    },
-    onError: function (result) {
-      if (result && result.blocked_visitor) {
-        appAlert.error(result.message);
-        return false;
-      }
-      return true;
-    },
     onSuccess: function (result) {
       $("#gp-visitors-table").appTable({ newData: result.data, dataId: result.id });
     }

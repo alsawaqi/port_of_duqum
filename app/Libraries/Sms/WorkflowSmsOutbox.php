@@ -2,6 +2,8 @@
 
 namespace App\Libraries\Sms;
 
+use App\Libraries\Portal_monitor;
+
 use App\Libraries\Auth\OmanMobileNumber;
 
 final class WorkflowSmsOutbox
@@ -99,6 +101,9 @@ final class WorkflowSmsOutbox
                 } else {
                     $result = $gateway->send($row['mobile'], $row['message'], (int) $row['language']);
                 }
+            }
+            if (!in_array($result['status'], ['accepted', 'disabled', 'dry_run'], true)) {
+                Portal_monitor::record('sms.failed');
             }
             $this->db->table('sms_outbox')->where('id', $row['id'])->update([
                 'status' => $result['status'], 'provider_code' => $result['code'], 'processed_at' => gmdate('Y-m-d H:i:s'),

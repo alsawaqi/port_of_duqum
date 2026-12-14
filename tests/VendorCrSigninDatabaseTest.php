@@ -105,6 +105,11 @@ $controller = static function (array $post) use ($users, $memberships, $auth, $v
 };
 $login = static function (string $identifier, string $password, array $extra = []) use ($controller): array {
     $_SESSION = [];
+    if (!array_key_exists('captcha_answer', $extra)) {
+        $id = (new App\Libraries\Gate_pass_captcha())->issue('signin')['id'];
+        $extra['captcha_id'] = $id;
+        $extra['captcha_answer'] = session()->get('gate_pass_registration_challenges')[$id]['answer'];
+    }
     $response = $controller(array_merge($extra, ['email' => $identifier, 'password' => $password]))->authenticate();
     return json_decode($response->getBody(), true, 512, JSON_THROW_ON_ERROR);
 };
@@ -145,6 +150,12 @@ try {
     };
     $link($owner, $a, 1); $link($owner, $b, 1); $link($contact, $a, 0);
     $crA = '00' . $stamp . 'A'; $crB = $stamp . 'B';
+
+    foreach ([$ownerEmail, $crA] as $identifier) {
+        $result = $login($identifier, $password, ['captcha_answer' => '']);
+        $check(!$result['success'] && !$session->get('user_id') && !$session->get('pending_vendor_user_id'),
+            'Valid credentials cannot start a session or vendor selection without CAPTCHA');
+    }
 
     $result = $login(' ' . strtolower($crA) . ' ', $password, ['vendor_id' => $c]);
     if (empty($result['success'])) { throw new RuntimeException('Initial login response: ' . json_encode($result)); }

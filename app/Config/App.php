@@ -8,6 +8,8 @@ use CodeIgniter\Session\Handlers\FileHandler;
 
 class App extends BaseConfig {
 
+    public bool $baseURLFromRequest = false;
+
     public function __construct() {
         parent::__construct();
         $this->load_security_environment();
@@ -104,6 +106,7 @@ class App extends BaseConfig {
                 return;
             }
 
+            $this->baseURLFromRequest = true;
             $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
             if (!preg_match('/\A(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::[0-9]{1,5})?\z/i', $host)) {
                 $host = 'localhost';

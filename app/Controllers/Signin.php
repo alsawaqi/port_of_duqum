@@ -2,6 +2,8 @@
 
 namespace App\Controllers;
 
+use App\Libraries\Portal_monitor;
+
 use App\Libraries\ReCAPTCHA;
 use App\Models\Auth_security_model;
 use App\Models\Vendor_users_model;
@@ -38,6 +40,8 @@ class Signin extends App_Controller {
                 "redirect" => "valid_url_strict"
             ), false, false);
 
+            $view_data['signin_captcha'] = (new ReCAPTCHA())->registrationData('signin');
+            $this->response->setHeader('Cache-Control', 'private, no-store');
             return $this->template->view('signin/index', $view_data);
         }
     }
@@ -131,21 +135,9 @@ class Signin extends App_Controller {
         return $name ? sprintf("Welcome back, %s.", clean_data($name)) : "Welcome back.";
     }
 
-    private function has_recaptcha_error() {
-
-        $ReCAPTCHA = new ReCAPTCHA();
-        $response = $ReCAPTCHA->validate_recaptcha(false);
-
-        if ($response === true) {
-            return true;
-        } else {
-            array_push($this->signin_validation_errors, $response);
-            return false;
-        }
-    }
-
     // check authentication
     function authenticate() {
+        Portal_monitor::record('signin.attempt');
         $validation = $this->validate_submitted_data(array(
             "email" => "required",
             "password" => "required"
@@ -154,18 +146,21 @@ class Signin extends App_Controller {
         $email = $this->request->getPost("email");
         $password = $this->request->getPost("password");
         if (!$email) {
+            Portal_monitor::record('signin.validation');
             //loaded the page directly
             app_redirect('signin');
         }
 
         if (is_array($validation)) {
             //has validation errors
+            Portal_monitor::record('signin.validation');
             $this->signin_validation_errors = $validation;
         }
 
-        // ReCAPTCHA is optional until provider keys are configured. It can be
-        // forced fail-closed with PODC_RECAPTCHA_REQUIRED=true.
-        $this->has_recaptcha_error();
+        $captchaFailure = (new ReCAPTCHA())->registrationFailure('signin', $this->request->getPost());
+        if ($captchaFailure !== null) {
+            $this->signin_validation_errors[] = $captchaFailure['message'];
+        }
 
         //don't check password if there is any error
         if ($this->signin_validation_errors) {

@@ -99,7 +99,8 @@ $country_options = gate_pass_country_options_for_ui($current_plate_country);
 
     <div class="form-group">
         <label><?php echo app_lang("gate_pass_mulkiyah_attachment"); ?></label>
-        <input type="file" name="mulkiyah_attachment_path" class="form-control" accept="image/*,.pdf">
+        <input type="file" name="mulkiyah_attachment_path" class="form-control" accept="<?php echo \App\Libraries\Gate_pass_attachments::accept('mulkiyah_attachment_path'); ?>">
+        <small class="text-muted d-block"><?php echo app_lang("gp_document_hint"); ?></small>
         <?php if ($m && !empty($m->mulkiyah_attachment_path)) { ?>
             <small class="text-muted d-block mt-1"><?php echo app_lang("current"); ?>: <?php echo esc(basename($m->mulkiyah_attachment_path)); ?></small>
         <?php } ?>
@@ -112,6 +113,7 @@ $country_options = gate_pass_country_options_for_ui($current_plate_country);
 </div>
 
 <?php echo form_close(); ?>
+<?php echo view("gate_pass_includes/form_validation", ["form_id" => "gp-sec-vehicle-form"]); ?>
 
 <script>
 $(document).ready(function () {

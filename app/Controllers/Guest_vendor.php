@@ -2,6 +2,8 @@
 
 namespace App\Controllers;
 
+use App\Libraries\Portal_monitor;
+
 use App\Models\Vendors_model;
 use App\Models\Vendor_groups_model;
 use App\Models\Vendor_documents_model;
@@ -79,16 +81,20 @@ class Guest_vendor extends App_Controller
         $view_data["intl_dial_codes"] = require APPPATH . "Config/intl_phone_dial_codes.php";
 
 
+        $view_data['registration_captcha'] = (new ReCAPTCHA())->registrationData('vendor');
+        $this->response->setHeader('Cache-Control', 'private, no-store');
         return $this->template->rander("guest_vendor/index", $view_data);
     }
 
     public function save()
     {
+        Portal_monitor::record('vendor.attempt');
         $db = $this->db; // use the same connection everywhere
         $uploadedPaths = [];
         $ipHash = hash('sha256', (string)$this->request->getIPAddress());
         $throttler = service('throttler');
         if (!$throttler->check('guest_vendor_save_' . $ipHash, 10, 3600)) {
+            Portal_monitor::record('vendor.throttled');
             return $this->response
                 ->setStatusCode(429)
                 ->setHeader('Retry-After', (string)max(1, $throttler->getTokenTime()))
@@ -99,10 +105,13 @@ class Guest_vendor extends App_Controller
         }
 
         try {
-            (new ReCAPTCHA())->validate_recaptcha(true);
+            $failure = (new ReCAPTCHA())->registrationFailure('vendor', $this->request->getPost());
+            if ($failure !== null) {
+                return $this->response->setJSON($failure);
+            }
 
             // ✅ EXACT same validation style as your save()
-            $this->validate_submitted_data([
+            $validation = $this->validate_submitted_data([
                 "vendor_group_id" => "required|numeric",
                 "vendor_name"     => "required",
                 "email"           => "required|valid_email",
@@ -132,7 +141,12 @@ class Guest_vendor extends App_Controller
                 "address"     => "permit_empty",
                 "po_box"      => "permit_empty",
                 "postal_code" => "permit_empty",
-            ]);
+            ], true);
+            if ($validation !== true) {
+                Portal_monitor::record('vendor.validation');
+                echo json_encode(["success" => false, "message" => json_encode($validation)]);
+                exit();
+            }
 
             $registration = new Vendor_registration_service($db);
             $registrationQuote = $registration->quote((int) $this->request->getPost('vendor_group_id'));
@@ -147,6 +161,7 @@ class Guest_vendor extends App_Controller
                     $this->request->getPost(), $this->request->getFiles(), $registrationQuote['riyada_type_id']
                 );
             } catch (\DomainException $e) {
+                Portal_monitor::record('vendor.documents');
                 return $this->response->setJSON(['success' => false, 'message' => $e->getMessage(), 'field' => 'registration_documents']);
             }
 
@@ -159,6 +174,7 @@ class Guest_vendor extends App_Controller
             $phone = $this->_merge_e164($phone_country_code, (string) $this->request->getPost("phone_local"));
             $login_mobile = \App\Libraries\Auth\OmanMobileNumber::normalize((string) $this->request->getPost("user_mobile"));
             if ($login_mobile === null) {
+                Portal_monitor::record('vendor.validation');
                 return $this->response->setJSON([
                     "success" => false,
                     "message" => app_lang("vendor_login_mobile_invalid"),
@@ -168,6 +184,7 @@ class Guest_vendor extends App_Controller
             }
 
             if (!$this->_is_allowed_dial($phone_country_code)) {
+                Portal_monitor::record('vendor.validation');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("vendor_invalid_country_code"),
@@ -178,6 +195,7 @@ class Guest_vendor extends App_Controller
             }
 
             if ($phone === "") {
+                Portal_monitor::record('vendor.validation');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("vendor_invalid_phone_number"),
@@ -198,6 +216,7 @@ class Guest_vendor extends App_Controller
                 ->getRow();
 
             if ($existing_cr) {
+                Portal_monitor::record('vendor.duplicate');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("cr_number_already_exists"),
@@ -220,6 +239,7 @@ class Guest_vendor extends App_Controller
                 // A public registration must never reactivate an identity that
                 // an administrator deliberately deprovisioned.
                 if ((int)($existing_user->deleted ?? 0) === 1) {
+                    Portal_monitor::record('vendor.identity');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("vendor_registration_auth_help"),
@@ -232,6 +252,7 @@ class Guest_vendor extends App_Controller
                 if ((string)($existing_user->status ?? "") !== "active"
                     || (int)($existing_user->disable_login ?? 0) === 1
                 ) {
+                    Portal_monitor::record('vendor.identity');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("vendor_registration_auth_help"),
@@ -242,6 +263,7 @@ class Guest_vendor extends App_Controller
                 }
 
                 if (($existing_user->user_type ?? "") !== "staff") {
+                    Portal_monitor::record('vendor.identity');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("vendor_email_belongs_to_non_staff_user"),
@@ -255,6 +277,7 @@ class Guest_vendor extends App_Controller
                 // CR is allowed only after the applicant proves ownership of
                 // the existing account with its current password.
                 if (!$this->Users_model->verify_user_password((int) $existing_user->id, $password)) {
+                    Portal_monitor::record('vendor.identity');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("vendor_registration_auth_help"),
@@ -265,6 +288,7 @@ class Guest_vendor extends App_Controller
                 }
             } else {
                 if ($password_confirm === "") {
+                    Portal_monitor::record('vendor.validation');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("password_confirm_required"),
@@ -275,6 +299,7 @@ class Guest_vendor extends App_Controller
                 }
 
                 if ($password !== $password_confirm) {
+                    Portal_monitor::record('vendor.validation');
                     echo json_encode([
                         "success" => false,
                         "message" => app_lang("passwords_do_not_match"),
@@ -286,6 +311,7 @@ class Guest_vendor extends App_Controller
 
                 $policyErrors = $this->Users_model->password_policy_errors($password);
                 if ($policyErrors) {
+                    Portal_monitor::record('vendor.validation');
                     echo json_encode([
                         "success" => false,
                         "message" => implode(" ", $policyErrors),
@@ -580,7 +606,8 @@ class Guest_vendor extends App_Controller
                 throw new \RuntimeException("Transaction failed: " . ($err["message"] ?: "unknown"));
             }
 
-            $db->transCommit();
+            $committed = $db->transCommit();
+            Portal_monitor::record($committed ? 'vendor.saved' : 'vendor.save_failed');
 
             $response = ['success' => true, 'registration_status' => $application->status,
                 'message' => 'Your application is pending Riyadha waiver approval. Sign in to check its status.'];
@@ -591,9 +618,11 @@ class Guest_vendor extends App_Controller
                         $response['checkout_url'] = $checkout['checkout_url'];
                         $response['message'] = 'Application saved. Continue to Bank Muscat to complete registration.';
                     } else {
+                        Portal_monitor::record('vendor.checkout_failed');
                         $response['message'] = 'Application saved; registration is awaiting payment. ' . $checkout['message'] . ' Sign in to try again.';
                     }
                 } catch (\Throwable $e) {
+                    Portal_monitor::record('vendor.checkout_failed');
                     log_message('error', 'Registration checkout unavailable after application saved.');
                     $response['message'] = 'Application saved; registration is awaiting payment. Sign in to try payment again.';
                 }
@@ -615,6 +644,7 @@ class Guest_vendor extends App_Controller
             }
 
             if ($e instanceof UploadSecurityException) {
+                Portal_monitor::record('vendor.upload_rejected');
                 log_message('notice', 'Guest vendor document upload rejected.');
                 return $this->response->setStatusCode(422)->setJSON([
                     'success' => false,
@@ -627,6 +657,7 @@ class Guest_vendor extends App_Controller
             if (stripos($msg, "Duplicate entry") !== false
                 && (stripos($msg, "cr_number") !== false || stripos($msg, "cr identity") !== false)
             ) {
+                Portal_monitor::record('vendor.duplicate');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("cr_number_already_exists"),
@@ -641,6 +672,7 @@ class Guest_vendor extends App_Controller
                 // the global login email constraint.
                 $field = "user_email";
 
+                Portal_monitor::record('vendor.duplicate');
                 echo json_encode([
                     "success" => false,
                     "message" => app_lang("email_already_exists"),
@@ -650,11 +682,18 @@ class Guest_vendor extends App_Controller
                 return;
             }
 
-            log_message("error", "Guest vendor save error: " . $e->getMessage());
+            if ($e instanceof \DomainException) {
+                Portal_monitor::record('vendor.validation');
+                echo json_encode(["success" => false, "message" => $e->getMessage()]);
+                return;
+            }
+
+            Portal_monitor::record('vendor.save_failed');
+            log_message("error", "Guest vendor save error: {class}", ["class" => get_class($e)]);
 
             echo json_encode([
                 "success" => false,
-                "message" => $e->getMessage()
+                "message" => app_lang("error_occurred")
             ]);
             return;
         }

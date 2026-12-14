@@ -44,6 +44,18 @@ $expired = gate_pass_validity_status("2026-05-08 00:00:00", "2026-05-09 23:59:59
 $assertFalse($expired["is_valid"], "expired gate pass is not valid");
 $assertSame("expired", $expired["status"], "expired pass reports expired status");
 
+// The port grants access for local calendar dates. Movement timestamps are recorded in UTC.
+foreach ([
+    '2026-05-09 19:59:59 UTC' => 'not_yet_valid',
+    '2026-05-09 20:00:00 UTC' => 'valid',
+    '2026-05-10 19:59:59 UTC' => 'valid',
+    '2026-05-10 20:00:00 UTC' => 'expired',
+] as $utc => $status) {
+    $actual = gate_pass_validity_status('2026-05-10 00:00:00', '2026-05-10 23:59:59', $utc);
+    $assertSame($status, $actual['status'], 'Muscat calendar boundary at ' . $utc);
+}
+$assertSame('invalid_period', gate_pass_validity_status('invalid', '2026-05-10')['status'], 'an unreadable start fails closed');
+
 $targets = gate_pass_issue_targets([
     (object) ["id" => 101, "full_name" => "Visitor One", "deleted" => 0],
     (object) ["id" => 102, "full_name" => "Visitor Two", "deleted" => 0],

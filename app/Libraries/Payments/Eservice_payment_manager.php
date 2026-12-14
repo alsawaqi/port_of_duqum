@@ -2,6 +2,8 @@
 
 namespace App\Libraries\Payments;
 
+use App\Libraries\Portal_monitor;
+
 use CodeIgniter\Database\BaseConnection;
 use Config\EservicesPayments;
 use Throwable;
@@ -246,6 +248,7 @@ final class Eservice_payment_manager
             $gateway = Payment_gateway_factory::make($this->config);
             $event = $gateway->verifyWebhook($rawBody, $signature);
         } catch (Throwable $exception) {
+            Portal_monitor::record('payment.signature_rejected');
             log_message('warning', 'E-SERVICE PAYMENT WEBHOOK SIGNATURE REJECTED: {class}', ['class' => get_class($exception)]);
             return $this->failure(400, 'Invalid payment notification.');
         }

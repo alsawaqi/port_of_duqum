@@ -2,6 +2,9 @@
 
 require_once __DIR__ . '/../app/Libraries/Upload_security.php';
 
+require_once __DIR__ . '/../app/Libraries/Gate_pass_attachments.php';
+
+use App\Libraries\Gate_pass_attachments;
 use App\Libraries\Upload_security;
 use App\Libraries\UploadSecurityException;
 
@@ -43,6 +46,27 @@ file_put_contents($trailingPng, file_get_contents($png) . "<?php echo 'trailing'
 $security = new Upload_security(static fn() => true, true);
 $pngMeta = $security->validatePath($png, 'evidence.png', filesize($png), Upload_security::CONTEXT_SECURITY_DOCUMENT);
 $pdfMeta = $security->validatePath($pdf, 'evidence.pdf', filesize($pdf), Upload_security::CONTEXT_SECURITY_DOCUMENT);
+
+$gateContext = Upload_security::CONTEXT_GATE_PASS;
+$limit = 2097152;
+$assert($security->maximumBytes($gateContext) === $limit, 'Gate Pass attachments use the 2 MB limit');
+$assert($security->maximumBytes(Upload_security::CONTEXT_SECURITY_DOCUMENT) === 10 * 1024 * 1024,
+    'Other security-document contexts retain their existing limit');
+$validPdf = file_get_contents($pdf);
+foreach ([$limit - 1, $limit] as $size) {
+    file_put_contents($pdf, str_replace('%%EOF', str_repeat(' ', $size - strlen($validPdf)) . '%%EOF', $validPdf));
+    clearstatcache(true, $pdf);
+    $assert($security->validatePath($pdf, 'identity.pdf', $size, $gateContext)['size_bytes'] === $size, 'Valid boundary document accepted');
+}
+file_put_contents($pdf, " ", FILE_APPEND);
+clearstatcache(true, $pdf);
+$expectReject(fn() => $security->validatePath($pdf, 'identity.pdf', $limit, $gateContext), 'Enforce actual byte count');
+file_put_contents($pdf, $validPdf);
+clearstatcache(true, $pdf);
+$expectReject(fn() => $security->validatePath($pdf, 'portrait.pdf', filesize($pdf), $gateContext,
+    Gate_pass_attachments::extensions('photo_attachment_path')), 'A portrait must be JPEG or PNG');
+$assert(!str_contains(Gate_pass_attachments::accept('photo_attachment_path'), 'pdf'), 'Photo picker excludes PDF');
+$assert(str_contains(Gate_pass_attachments::accept('id_attachment_path'), 'application/pdf'), 'Document picker allows PDF');
 
 $assert($pngMeta['detected_mime'] === 'image/png', 'PNG MIME is detected server-side');
 $assert($pdfMeta['detected_mime'] === 'application/pdf', 'PDF MIME is detected server-side');

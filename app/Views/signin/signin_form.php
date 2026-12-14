@@ -75,9 +75,11 @@ $signin_logo_url = base_url("assets/images/port-duqum-signin-logo.png");
 
     <input type="hidden" name="redirect" value="<?php echo isset($redirect) ? esc($redirect) : ""; ?>" />
 
-    <?php echo view("signin/re_captcha"); ?>
+    <div class="form-group">
+        <?php echo view("includes/public/registration_captcha", $signin_captcha); ?>
+    </div>
 
-    <button id="signin-submit" class="w-100 btn btn-lg btn-primary pod-auth-submit" type="submit">
+    <button id="signin-submit" class="w-100 btn btn-lg btn-primary pod-auth-submit" type="submit"<?php echo $signin_captcha['captcha_mode'] === 'unavailable' ? ' disabled' : ''; ?>>
         <span class="pod-submit-label"><?php echo app_lang('signin'); ?></span>
         <span class="pod-submit-loading">
             <span class="pod-spinner" aria-hidden="true"></span>
@@ -165,7 +167,10 @@ $signin_logo_url = base_url("assets/images/port-duqum-signin-logo.png");
             },
             onError: function (result) {
                 setSigninLoading(false);
-                showSigninAlert(result && result.message ? result.message : null);
+                var response = result && result.responseJSON ? result.responseJSON : result;
+                showSigninAlert(response && response.message ? response.message : null);
+                $form.trigger("renewCaptcha");
+                $("#captcha_answer").trigger("focus");
                 return false;
             }
         });

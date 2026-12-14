@@ -86,15 +86,15 @@
                         </div>
 
                         <div class="form-group">
-                            <label for="emergency_local"><?php echo app_lang("gate_pass_emergency_number"); ?> <span class="text-danger">*</span></label>
+                            <label for="emergency_local"><?php echo app_lang("gate_pass_emergency_number"); ?> <span class="text-muted">(<?php echo app_lang("gp_optional"); ?>)</span></label>
                             <div class="ggp-phone-grid">
-                                <select name="emergency_country_code" id="emergency_country_code" class="form-control" required title="<?php echo app_lang("gate_pass_country_code"); ?>">
+                                <select name="emergency_country_code" id="emergency_country_code" class="form-control" title="<?php echo app_lang("gate_pass_country_code"); ?>">
                                     <?php foreach ($intl_dial_codes as $d) {
                                         $sel = ($d["code"] === $default_dial) ? " selected" : "";
                                         echo "<option value=\"" . esc($d["code"]) . "\"{$sel}>" . esc($d["country"] . " (" . $d["code"] . ")") . "</option>\n";
                                     } ?>
                                 </select>
-                                <input name="emergency_local" id="emergency_local" class="form-control ggp-digits-only" required type="text" inputmode="numeric" pattern="[0-9]{4,15}" maxlength="15" autocomplete="tel-national" placeholder="71234567" title="<?php echo app_lang("gate_pass_numbers_only_hint"); ?>">
+                                <input name="emergency_local" id="emergency_local" class="form-control ggp-digits-only" type="text" inputmode="numeric" pattern="[0-9]{4,15}" maxlength="15" autocomplete="tel-national" placeholder="71234567" title="<?php echo app_lang("gate_pass_numbers_only_hint"); ?>">
                             </div>
                         </div>
 
@@ -111,9 +111,9 @@
 
                             <div class="col-lg-4">
                                 <div class="form-group ggp-password-wrap">
-                                    <label for="password"><?php echo app_lang("password"); ?></label>
+                                    <label for="password"><?php echo app_lang("password"); ?> <span class="text-danger">*</span></label>
                                     <div class="input-group">
-                                        <input type="password" id="password" name="password" class="form-control"
+                                        <input type="password" id="password" name="password" class="form-control" required
                                                maxlength="<?php echo (int) $passwordPolicy->passwordMaxLength; ?>"
                                                autocomplete="current-password" required>
                                         <button class="btn btn-outline-secondary ggp-password-toggle" type="button" id="toggle-password" aria-label="<?php echo app_lang("toggle_password_visibility"); ?>">
@@ -140,7 +140,7 @@
                     </div>
                 </div>
 
-                <?php $captcha_markup = view("signin/re_captcha"); if (trim($captcha_markup) !== "") { ?>
+
                     <div class="ggp-section" style="--section-color: var(--ggp-amber);">
                         <div class="ggp-section-meta">
                             <div class="ggp-section-title">
@@ -150,10 +150,9 @@
                             <p class="ggp-help"><?php echo app_lang("gate_pass_signup_recaptcha_hint"); ?></p>
                         </div>
                         <div class="ggp-section-fields">
-                            <?php echo $captcha_markup; ?>
+                            <?php echo view("includes/public/registration_captcha", $registration_captcha); ?>
                         </div>
                     </div>
-                <?php } ?>
             </div>
 
             <div class="ggp-footer">
@@ -163,7 +162,7 @@
 
                 <a class="registration-back" href="<?php echo get_uri('signin'); ?>"><i data-feather="arrow-left" class="icon-16"></i><?php echo app_lang('guest_back_signin'); ?></a>
 
-                <button type="submit" class="btn btn-primary ggp-btn">
+                <button type="submit" class="btn btn-primary ggp-btn"<?php echo $registration_captcha['captcha_mode'] === 'unavailable' ? " disabled" : ""; ?>>
                     <span class="spinner"></span>
                     <span class="btn-text"><?php echo app_lang("gate_pass_submit_account_application"); ?></span>
                     <i data-feather="arrow-right" class="icon-16"></i>
@@ -176,6 +175,7 @@
     </div>
 </div>
 
+<?php echo view("gate_pass_includes/form_validation", ["form_id" => "guest-gp-form"]); ?>
 <script>
 $(document).ready(function () {
     setTimeout(function () {
@@ -217,25 +217,6 @@ $(document).ready(function () {
         if (window.feather) feather.replace();
     });
 
-    function clearErrors() {
-        $("#email-error").addClass("d-none").text("");
-        $("#password-error, #password-confirm-error").addClass("d-none").text("");
-        $("#email, #password, #password_confirm").removeClass("is-invalid");
-    }
-
-    function showError(field, message) {
-        if (field === "email") {
-            $("#email").addClass("is-invalid");
-            $("#email-error").removeClass("d-none").text(message);
-        } else if (field === "password") {
-            $("#password").addClass("is-invalid");
-            $("#password-error").removeClass("d-none").text(message);
-        } else if (field === "password_confirm") {
-            $("#password_confirm").addClass("is-invalid");
-            $("#password-confirm-error").removeClass("d-none").text(message);
-        }
-    }
-
     $("#guest-gp-form").appForm({
         isModal: false,
         onSubmit: function () {
@@ -244,7 +225,7 @@ $(document).ready(function () {
                 $input.val(String($input.val() || "").replace(/\D/g, "").slice(0, 15));
             });
 
-            clearErrors();
+            $("#guest-gp-form .is-invalid").removeClass("is-invalid");
             $(".ggp-card").addClass("ggp-submitting");
             appLoader.show();
         },
@@ -256,6 +237,7 @@ $(document).ready(function () {
             $("#guest-gp-form")[0].reset();
             $("#phone_country_code, #emergency_country_code").val("+968").trigger("change");
             $("#otp_channel").val("phone").trigger("change");
+            $("#guest-gp-form").trigger("renewCaptcha");
         },
         onError: function (result) {
             appLoader.hide();
@@ -263,13 +245,13 @@ $(document).ready(function () {
 
             var res = (result && result.responseJSON) ? result.responseJSON : result;
 
+            $("#guest-gp-form").trigger("renewCaptcha");
             if (res && res.errors) {
-                if (res.errors.email) showError("email", res.errors.email);
-                if (res.errors.password) showError("password", res.errors.password);
-                if (res.errors.password_confirm) showError("password_confirm", res.errors.password_confirm);
-                return false;
+                var $form = $("#guest-gp-form");
+                $form.validate().showErrors(res.errors);
+                var first = $form[0].elements.namedItem(Object.keys(res.errors)[0]);
+                if (first) first.focus();
             }
-
             appAlert.error((res && res.message) ? res.message : <?php echo json_encode(app_lang("something_went_wrong")); ?>);
             return false;
         }

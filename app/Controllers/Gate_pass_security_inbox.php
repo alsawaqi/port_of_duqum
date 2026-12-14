@@ -2,10 +2,11 @@
 
 namespace App\Controllers;
 
+use App\Libraries\Portal_monitor;
+
 use App\Libraries\Gate_pass_scan_authorizer;
 use App\Libraries\Gate_pass_scan_recorder;
-use App\Libraries\Upload_security;
-use App\Libraries\UploadSecurityException;
+use App\Libraries\Gate_pass_attachments;
 use App\Models\Gate_pass_requests_model;
 use App\Models\Gate_pass_security_users_model;
 use App\Models\Gate_pass_request_approvals_model;
@@ -155,27 +156,27 @@ public function lookup_by_qr()
     $lookup_throttler = service("throttler");
     $lookup_key = "gate_pass_qr_lookup_{$user_id}_" . hash("sha256", (string)$this->request->getIPAddress());
     if (!$lookup_throttler->check($lookup_key, 60, 60)) {
+        Portal_monitor::record('qr.throttled');
         return $this->response
             ->setStatusCode(429)
             ->setHeader("Retry-After", (string)max(1, $lookup_throttler->getTokenTime()))
-            ->setJSON(["success" => false, "message" => "Too many QR lookups. Please wait and try again."]);
+            ->setJSON(["success" => false, "message" => app_lang("gp_scan_rate_limit")]);
     }
 
-    $this->validate_submitted_data([
-        "qr_text" => "required"
-    ]);
-
-    $raw = trim((string) $this->request->getPost("qr_text"));
+    $submitted = $this->request->getPost("qr_text");
+    $raw = is_string($submitted) && strlen($submitted) <= 2048 ? trim($submitted) : "";
     $raw = preg_replace('/^\xEF\xBB\xBF/', '', $raw);
     $token = $this->_extract_qr_token($raw);
 
     if (!$token) {
-        return $this->response->setJSON(["success" => false, "message" => "Invalid QR data."]);
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => app_lang("gp_scan_invalid_code")]);
     }
 
     $gate_pass = $this->Gate_passes_model->get_by_qr_token($token);
     if (!$gate_pass) {
-        return $this->response->setJSON(["success" => false, "message" => "Gate pass not found."]);
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => app_lang("gp_scan_not_found")]);
     }
 
     $request = $this->Gate_pass_requests_model
@@ -183,10 +184,12 @@ public function lookup_by_qr()
         ->getRow();
 
     if (!$request || (int)$request->deleted === 1) {
-        return $this->response->setJSON(["success" => false, "message" => "Request not found."]);
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => app_lang("gp_scan_not_found")]);
     }
 
     if (!$this->_can_scan_request($request)) {
+        Portal_monitor::record('qr.rejected');
         return $this->response->setJSON(["success" => false, "message" => app_lang(
             $this->_can_act_on_request($request) ? "gate_pass_scan_request_inactive" : "forbidden"
         )]);
@@ -194,18 +197,26 @@ public function lookup_by_qr()
 
     // Recommended constraints: only issued/rop approved passes + active + within validity
     if (($request->stage ?? "") !== "issued") {
-        return $this->response->setJSON(["success" => false, "message" => "This request is not issued yet."]);
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => app_lang("gate_pass_scan_request_inactive")]);
     }
 
     if (($gate_pass->status ?? "") !== "active") {
-        return $this->response->setJSON(["success" => false, "message" => "Gate pass is not active."]);
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => app_lang("gp_scan_inactive")]);
     }
 
     $valid_from_raw = ($request->visit_from ?? null) ?: $gate_pass->valid_from;
     $valid_to_raw = ($request->visit_to ?? null) ?: $gate_pass->valid_to;
     $validity = gate_pass_validity_status($valid_from_raw, $valid_to_raw);
     if (empty($validity["is_valid"])) {
-        return $this->response->setJSON(["success" => false, "message" => $validity["message"]]);
+        $message = match ($validity["status"]) {
+            "expired" => sprintf(app_lang("gp_scan_expired"), substr((string)$valid_to_raw, 0, 16)),
+            "not_yet_valid" => sprintf(app_lang("gp_scan_future"), substr((string)$valid_from_raw, 0, 16)),
+            default => app_lang("gp_scan_invalid_period"),
+        };
+        Portal_monitor::record('qr.rejected');
+        return $this->response->setJSON(["success" => false, "message" => $message]);
     }
 
     $visitor_rows = $this->Gate_pass_request_visitors_model
@@ -219,6 +230,10 @@ public function lookup_by_qr()
                 $assigned_visitor = $vr;
                 break;
             }
+        }
+        if (!$assigned_visitor) {
+            Portal_monitor::record('qr.rejected');
+            return $this->response->setJSON(["success" => false, "message" => app_lang("gp_scan_holder_unavailable")]);
         }
     }
     $eligibility = new \App\Libraries\Gate_pass_eligibility($this->db);
@@ -235,6 +250,8 @@ public function lookup_by_qr()
         }
     }
     $blocked_visitors_count = count($blocked_visitors);
+    $holderBlocked = $assigned_visitor_id > 0 ? !empty($assigned_visitor->is_blocked)
+        : ($blocked_visitors_count > 0 && $blocked_visitors_count === count($visitor_rows));
     $blocked_reasons = array_values(array_unique($blocked_reasons));
     $visitor_options = [];
     foreach ($visitor_rows as $vr) {
@@ -250,6 +267,7 @@ public function lookup_by_qr()
 
     $scan_nonce = $this->Gate_pass_scan_authorizer->issue((int)$gate_pass->id, $user_id);
 
+    Portal_monitor::record('qr.verified');
     return $this->response->setJSON([
         "success" => true,
         "data" => [
@@ -278,9 +296,9 @@ public function lookup_by_qr()
             "status_label" => gate_pass_request_status_display($request),
             "valid_from" => $valid_from_raw ? format_to_datetime($valid_from_raw, false) : "-",
             "valid_to" => $valid_to_raw ? format_to_datetime($valid_to_raw, false) : "-",
-            "validity_status" => $validity["status"],
-            "validity_label" => $validity["label"],
-            "validity_badge_class" => $validity["badge_class"],
+            "validity_status" => $holderBlocked ? "blocked" : $validity["status"],
+            "validity_label" => app_lang($holderBlocked ? "gp_scan_blocked" : "gp_scan_valid"),
+            "validity_badge_class" => $holderBlocked ? "bg-danger" : $validity["badge_class"],
             "blocked_visitors_count" => $blocked_visitors_count,
             "blocked_reasons" => $blocked_reasons,
             "assigned_visitor_id" => $assigned_visitor_id,
@@ -300,11 +318,14 @@ private function _extract_qr_token(string $raw): string
     if (filter_var($raw, FILTER_VALIDATE_URL)) {
         $parts = parse_url($raw);
 
+        if (preg_match('/\Apass=([0-9a-f]{64})\z/i', $parts["fragment"] ?? "", $match)) {
+            return strtolower($match[1]);
+        }
         if (!empty($parts["query"])) {
             parse_str($parts["query"], $q);
 
             foreach (["qr_token", "token", "data"] as $key) {
-                if (!empty($q[$key])) {
+                if (isset($q[$key]) && is_string($q[$key])) {
                     $candidate = strtolower(preg_replace('/\s+/', "", trim((string)$q[$key])));
                     if ($this->_is_valid_qr_token($candidate)) {
                         return $candidate;
@@ -353,13 +374,13 @@ public function vehicles_list_data($request_id = 0)
 
     $rows = [];
     foreach ($list as $row) {
-        $rows[] = $this->_make_vehicle_row($row, $this->_can_review_request($request));
+        $rows[] = $this->_make_vehicle_row($row, $this->_can_edit_application($request));
     }
 
     return $this->response->setJSON(["data" => $rows]);
 }
 
-private function _make_vehicle_row($row, bool $allow_edit = true)
+private function _make_vehicle_row($row, bool $allow_edit = false)
 {
     $edit = modal_anchor(
         get_uri("gate_pass_security_inbox/vehicle_modal_form"),
@@ -404,7 +425,7 @@ public function vehicle_modal_form()
     $id = (int)$this->request->getPost("id");
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         app_redirect("forbidden");
     }
 
@@ -435,7 +456,7 @@ public function save_vehicle()
     $request_id = (int)$this->request->getPost("gate_pass_request_id");
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -478,43 +499,25 @@ public function save_vehicle()
         "color" => null,
     ], (array) ($plate_payload["data"] ?? []));
 
-    $upload_dir_rel = "gate_pass_vehicles/request_" . $request_id . "/";
-    $upload_dir = WRITEPATH . "uploads/" . $upload_dir_rel;
-    $mulFile = $this->request->getFile("mulkiyah_attachment_path");
-    if ($mulFile && $mulFile->isValid() && !$mulFile->hasMoved()) {
-        try {
-            $stored = (new Upload_security())->storeUploadedFile(
-                $mulFile,
-                $upload_dir,
-                Upload_security::CONTEXT_SECURITY_DOCUMENT,
-                'mulkiyah_'
-            );
-        } catch (UploadSecurityException $e) {
-            log_message('notice', 'Security inbox vehicle attachment rejected.');
-            return $this->response->setStatusCode(422)->setJSON([
-                'success' => false,
-                'message' => app_lang('invalid_file_type'),
-            ]);
+    $attachments = new Gate_pass_attachments();
+    $save_id = 0;
+    try {
+        $data += $attachments->store($this->request->getFiles(), ['mulkiyah_attachment_path' => true],
+            $existing, "gate_pass_vehicles/request_{$request_id}/");
+        $save_id = $this->Gate_pass_request_vehicles_model->ci_save(clean_data($data), $id);
+    } catch (\DomainException $e) {
+        return $this->response->setJSON(['success' => false, 'message' => $e->getMessage()]);
+    } finally {
+        if (!$save_id) {
+            $attachments->discardNewFiles();
         }
-        $data["mulkiyah_attachment_path"] = $upload_dir_rel . $stored['stored_name'];
-    } elseif ($existing && !empty($existing->mulkiyah_attachment_path)) {
-        $data["mulkiyah_attachment_path"] = $existing->mulkiyah_attachment_path;
     }
-
-    $mulPath = trim((string)($data["mulkiyah_attachment_path"] ?? ""));
-    if ($mulPath === "") {
-        return $this->response->setJSON(["success" => false, "message" => app_lang("gate_pass_mulkiyah_required")]);
-    }
-
-    $data = clean_data($data);
-
-    $save_id = $this->Gate_pass_request_vehicles_model->ci_save($data, $id);
 
     if ($save_id) {
         $row = $this->Gate_pass_request_vehicles_model->get_details(["id" => $save_id])->getRow();
         return $this->response->setJSON([
             "success" => true,
-            "data" => $this->_make_vehicle_row($row),
+            "data" => $this->_make_vehicle_row($row, true),
             "id" => $save_id,
             "message" => app_lang("record_saved")
         ]);
@@ -534,7 +537,7 @@ public function delete_vehicle()
     }
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => (int)$row->gate_pass_request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -565,6 +568,7 @@ public function save_scan_action()
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => (int)$gate_pass->gate_pass_request_id])->getRow();
     if (!$request || (int)$request->deleted === 1 || !$this->_can_scan_request($request)) {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -572,12 +576,14 @@ public function save_scan_action()
     $scan_throttler = service("throttler");
     $scan_key = "gate_pass_scan_{$user_id}_{$gate_pass_id}";
     if (!$scan_throttler->check($scan_key, 30, 60)) {
+        Portal_monitor::record('qr.throttled');
         return $this->response
             ->setStatusCode(429)
             ->setHeader("Retry-After", (string)max(1, $scan_throttler->getTokenTime()))
             ->setJSON(["success" => false, "message" => "Too many gate scan attempts. Please wait and scan the QR again."]);
     }
     if (!$this->Gate_pass_scan_authorizer->consume($gate_pass_id, $user_id, $scan_nonce)) {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setStatusCode(403)->setJSON([
             "success" => false,
             "message" => "The QR scan authorization is missing, expired, or already used. Scan the QR again.",
@@ -585,9 +591,11 @@ public function save_scan_action()
     }
 
     if (($request->stage ?? "") !== "issued") {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setJSON(["success" => false, "message" => "This request is not issued yet."]);
     }
     if (($gate_pass->status ?? "") !== "active") {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setJSON(["success" => false, "message" => "Gate pass is not active."]);
     }
 
@@ -596,6 +604,7 @@ public function save_scan_action()
         ($request->visit_to ?? null) ?: $gate_pass->valid_to
     );
     if (empty($validity["is_valid"])) {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setJSON(["success" => false, "message" => $validity["message"]]);
     }
 
@@ -619,6 +628,7 @@ public function save_scan_action()
         $request_visitor_ids
     );
     if (!$visitor_ids_to_log) {
+        Portal_monitor::record('qr.action_rejected');
         return $this->response->setJSON(["success" => false, "message" => "Select at least one visitor for this scan action."]);
     }
 
@@ -666,7 +676,7 @@ public function request_edit_modal_form()
     $request_id = (int)$this->request->getPost("request_id");
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
 
-    if (!$request || (int)$request->deleted === 1 || !$this->_can_review_request($request)) {
+    if (!$request || (int)$request->deleted === 1 || !$this->_can_edit_application($request)) {
         app_redirect("forbidden");
     }
 
@@ -688,7 +698,7 @@ public function save_request_patch()
     $request_id = (int)$this->request->getPost("request_id");
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
 
-    if (!$request || (int)$request->deleted === 1 || !$this->_can_review_request($request)) {
+    if (!$request || (int)$request->deleted === 1 || !$this->_can_edit_application($request)) {
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -744,7 +754,7 @@ public function visitors_list_data($request_id = 0)
 
     $rows = [];
     foreach ($list as $row) {
-        $rows[] = $this->_make_visitor_row($row, $allow_visitor_block, $this->_can_review_request($request));
+        $rows[] = $this->_make_visitor_row($row, $allow_visitor_block, $this->_can_edit_application($request));
     }
 
     return $this->response->setJSON(["data" => $rows]);
@@ -801,7 +811,7 @@ public function visitors_list_data($request_id = 0)
             . "</div>";
     }
 
-private function _make_visitor_row($row, ?bool $allow_visitor_block = null, bool $allow_edit = true)
+private function _make_visitor_row($row, ?bool $allow_visitor_block = null, bool $allow_edit = false)
 {
     if ($allow_visitor_block === null) {
         $reqRow = $this->Gate_pass_requests_model->get_details(["id" => (int)($row->gate_pass_request_id ?? 0)])->getRow();
@@ -895,7 +905,7 @@ public function visitor_modal_form()
     $id = (int)$this->request->getPost("id");
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         app_redirect("forbidden");
     }
 
@@ -927,7 +937,7 @@ public function save_visitor()
     $request_id = (int)$this->request->getPost("gate_pass_request_id");
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => $request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -966,7 +976,7 @@ public function save_visitor()
         $row = $this->Gate_pass_request_visitors_model->get_details(["id" => $save_id])->getRow();
         return $this->response->setJSON([
             "success" => true,
-            "data" => $this->_make_visitor_row($row),
+            "data" => $this->_make_visitor_row($row, null, true),
             "id" => $save_id,
             "message" => app_lang("record_saved")
         ]);
@@ -986,7 +996,7 @@ public function delete_visitor()
     }
 
     $request = $this->Gate_pass_requests_model->get_details(["id" => (int)$row->gate_pass_request_id])->getRow();
-    if (!$request || !$this->_can_review_request($request)) {
+    if (!$request || !$this->_can_edit_application($request)) {
         return $this->response->setJSON(["success" => false, "message" => app_lang("forbidden")]);
     }
 
@@ -1525,6 +1535,11 @@ public function delete_visitor()
         $rootCheck = strtolower(rtrim(str_replace('\\', '/', $root), '/') . '/');
         $candidateCheck = strtolower(str_replace('\\', '/', $candidate));
         return str_starts_with($candidateCheck, $rootCheck) ? $candidate : null;
+    }
+
+    private function _can_edit_application($request): bool
+    {
+        return !empty($this->login_user->is_admin) && empty($request->deleted) && $this->_can_review_request($request);
     }
 
     private function _can_review_request($request): bool

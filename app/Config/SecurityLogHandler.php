@@ -2,6 +2,8 @@
 
 namespace Config;
 
+use App\Libraries\Portal_monitor;
+
 use CodeIgniter\Log\Handlers\FileHandler;
 
 /**
@@ -11,10 +13,22 @@ final class SecurityLogHandler extends FileHandler
 {
     public function handle($level, $message): bool
     {
-        return parent::handle(
-            $level,
-            self::redactSensitiveData((string) $message)
-        );
+        if (in_array($level, ['error', 'critical', 'alert', 'emergency'], true)) {
+            $payment = str_starts_with((string)$message, 'E-SERVICE PAYMENT ')
+                || str_starts_with((string)$message, 'E-SERVICE CHECKOUT ')
+                || str_starts_with((string)$message, 'SMARTPAY ');
+            Portal_monitor::record($payment ? 'payment.failed' : 'system.' . $level);
+        }
+        try {
+            $written = parent::handle($level, self::redactSensitiveData((string) $message));
+        } catch (\Throwable $failure) {
+            Portal_monitor::record('system.log_failed');
+            return false;
+        }
+        if (!$written) {
+            Portal_monitor::record('system.log_failed');
+        }
+        return $written;
     }
 
     public static function redactSensitiveData(string $message): string

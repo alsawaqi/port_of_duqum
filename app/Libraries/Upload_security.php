@@ -6,6 +6,14 @@ use CodeIgniter\HTTP\Files\UploadedFile;
 
 class UploadSecurityException extends \RuntimeException
 {
+    public function __construct(string $message = '', int $code = 0, ?\Throwable $previous = null)
+    {
+        parent::__construct($message, $code, $previous);
+        // The same validation library also runs in standalone maintenance scripts.
+        if (class_exists(Portal_monitor::class)) {
+            Portal_monitor::record('upload.rejected');
+        }
+    }
 }
 
 /**
@@ -22,6 +30,8 @@ class Upload_security
     public const CONTEXT_IMAGE = "image";
     public const CONTEXT_SPREADSHEET = "spreadsheet";
     public const CONTEXT_SECURITY_DOCUMENT = "security_document";
+    public const CONTEXT_GATE_PASS = "gate_pass_attachment";
+    public const GATE_PASS_MAX_BYTES = 2 * 1024 * 1024;
     public const CONTEXT_SIGNATURE_IMAGE = "signature_image";
 
     private const EXECUTABLE_EXTENSIONS = [
@@ -138,7 +148,9 @@ class Upload_security
         if ($context === self::CONTEXT_SIGNATURE_IMAGE) {
             $this->assertSignatureImageConstraints($path);
         }
-        $this->assertMalwareSafe($path, $context, $detectedMime);
+        // Existing inspection hooks classify Gate Pass uploads as security documents.
+        $scanContext = $context === self::CONTEXT_GATE_PASS ? self::CONTEXT_SECURITY_DOCUMENT : $context;
+        $this->assertMalwareSafe($path, $scanContext, $detectedMime);
 
         return [
             "original_name" => $claim["original_name"],
@@ -302,6 +314,7 @@ class Upload_security
     public function maximumBytes(string $context): int
     {
         return match ($context) {
+            self::CONTEXT_GATE_PASS => self::GATE_PASS_MAX_BYTES,
             self::CONTEXT_SIGNATURE_IMAGE => 1024 * 1024,
             self::CONTEXT_IMAGE => 5 * 1024 * 1024,
             self::CONTEXT_SPREADSHEET => 10 * 1024 * 1024,
@@ -321,7 +334,7 @@ class Upload_security
             self::CONTEXT_SIGNATURE_IMAGE => ["png"],
             self::CONTEXT_IMAGE => ["jpg", "jpeg", "png"],
             self::CONTEXT_SPREADSHEET => ["csv", "xls", "xlsx"],
-            self::CONTEXT_SECURITY_DOCUMENT => ["jpg", "jpeg", "png", "pdf"],
+            self::CONTEXT_SECURITY_DOCUMENT, self::CONTEXT_GATE_PASS => ["jpg", "jpeg", "png", "pdf"],
             default => array_keys(self::TYPE_RULES),
         };
 

@@ -34,7 +34,7 @@ $request = (object) ['id' => 9001, 'reference' => 'GP-SAMPLE-9001', 'stage' => '
     'requester_email' => 'gatepass@example.invalid', 'requester_phone' => '96890000000',
     'fee_amount' => '15.000', 'currency' => 'OMR'];
 $pass = (object) ['id' => 9001, 'gate_pass_request_id' => 9001, 'gate_pass_request_visitor_id' => null,
-    'gate_pass_no' => 'GP-SAMPLE-9001', 'qr_token' => 'SAMPLE-NOT-A-VALID-GATE-PASS', 'status' => 'active'];
+    'gate_pass_no' => 'GP-SAMPLE-9001', 'qr_token' => hash('sha256', 'sample-pass-with-no-database-record'), 'status' => 'active'];
 $visitors = [];
 foreach (['Sample Visitor', 'Companion One', 'Companion Two', 'Companion Three', 'Companion Four'] as $i => $name) {
     $visitors[] = (object) ['id' => $i + 1, 'full_name' => $name, 'id_number' => 'DEMO-000' . ($i + 1),
